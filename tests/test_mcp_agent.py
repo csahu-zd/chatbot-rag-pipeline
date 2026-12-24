@@ -62,7 +62,11 @@ def test_streamable_http_mcp_endpoint_lists_agent_tools() -> None:
                             )
                         },
                     )
-                    document_id = upload.json()["document_id"]
+                    upload_id = upload.json()["upload_id"]
+                    upload_state = await http_client.get(
+                        f"/documents/upload/{upload_id}/status"
+                    )
+                    document_id = upload_state.json()["details"]["document_id"]
                     agent_stats = await http_client.post(
                         "/agents/run",
                         json={"question": f"document stats: {document_id}"},
@@ -91,7 +95,7 @@ def test_streamable_http_mcp_endpoint_lists_agent_tools() -> None:
     assert "get_document_stats" in names
     assert "search_documents" in names
     assert calculation == "9.0"
-    assert status["upload_status"] == 200
+    assert status["upload_status"] == 202
     assert status["stats_status"] == 200
     assert stats_response["steps"][0] == {"tool": "get_document_stats", "protocol": "MCP"}
     assert "words" in stats_response["answer"]

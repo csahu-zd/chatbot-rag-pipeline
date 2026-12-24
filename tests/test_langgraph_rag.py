@@ -49,7 +49,11 @@ def test_langgraph_api_returns_answer_trace_and_evidence() -> None:
         "/documents/upload",
         files={"file": ("langgraph-notes.md", b"RAG uses retrieved evidence to ground answers.", "text/markdown")},
     )
-    assert upload.status_code == 200
+    assert upload.status_code == 202
+    upload_state = client.get(
+        f"/documents/upload/{upload.json()['upload_id']}/status"
+    ).json()
+    assert upload_state["status"] == "complete"
 
     response = client.post(
         "/rag/langgraph-query",

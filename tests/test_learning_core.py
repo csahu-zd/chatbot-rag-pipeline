@@ -1,3 +1,5 @@
+import re
+
 import pytest
 
 from app.agents.workflow import run_agent, safe_calculate
@@ -7,7 +9,12 @@ from app.embeddings.openai import OpenAIEmbeddingProvider
 from app.embeddings.huggingface import HuggingFaceEmbeddingProvider
 from app.evaluation.metrics import answer_relevancy_proxy, context_precision, context_recall, faithfulness_proxy, ndcg_at_k, precision_at_k, recall_at_k, reciprocal_rank, token_f1
 from app.generation.rag import UNKNOWN, answer_question
-from app.ingestion.chunking import fixed_chunks, paragraph_chunks
+from app.ingestion.chunking import (
+    fixed_chunks,
+    iter_fixed_chunks,
+    iter_paragraph_chunks,
+    paragraph_chunks,
+)
 from app.ingestion.loader import extract_text
 from app.generation.prompts import compare_variants
 from app.retrieval.rerank import TokenOverlapReranker
@@ -19,7 +26,23 @@ from app.embeddings.ollama import OllamaEmbeddingProvider
 def test_chunking_overlap_and_paragraph_boundaries() -> None:
     chunks = fixed_chunks("abcdefghij", size=6, overlap=2)
     assert chunks == ["abcdef", "efghij"]
+    assert list(iter_fixed_chunks("abcdefghij", size=6, overlap=2)) == chunks
     assert paragraph_chunks("first\n\nsecond", size=20) == ["first\n\nsecond"]
+    assert list(iter_paragraph_chunks("first\n\nsecond", size=20)) == ["first\n\nsecond"]
+
+
+def test_fixed_chunk_iterator_normalizes_whitespace_across_blocks() -> None:
+    text = "x" * 65534 + " \t " + "y" * 20
+    clean = re.sub(r"\s+", " ", text).strip()
+    expected = []
+    start = 0
+    while start < len(clean):
+        expected.append(clean[start : start + 6])
+        if start + 6 >= len(clean):
+            break
+        start += 4
+
+    assert list(iter_fixed_chunks(text, size=6, overlap=2)) == expected
 
 
 def test_text_extraction_normalizes_markdown() -> None:
@@ -185,6 +208,28 @@ def test_sqlite_document_add_search_and_delete(tmp_path) -> None:
     assert hits[0]["metadata"]["chunk_index"] == 0
     assert store.delete_document(doc_id)
     assert store.search(provider.embed("SQLite"), "SQLite") == []
+
+
+def test_sqlite_document_adds_embedding_batches_incrementally(tmp_path) -> None:
+    store = SQLiteStore(str(tmp_path / "batched.sqlite3"))
+    provider = HashEmbeddingProvider()
+    batches = [
+        [("first indexed batch", provider.embed("first indexed batch"))],
+        [("second indexed batch", provider.embed("second indexed batch"))],
+    ]
+
+    doc_id = store.add_document_batched(
+        "batched.md",
+        "first indexed batch\nsecond indexed batch",
+        {},
+        batches,
+    )
+
+    document = store.get_document(doc_id)
+    assert document is not None
+    hits = store.search(provider.embed("second indexed batch"), "second indexed batch")
+    assert [hit["metadata"]["chunk_index"] for hit in hits] == [1, 0]
+    assert all(hit["document_id"] == doc_id for hit in hits)
 
 
 def test_sqlite_detects_and_updates_embedding_model(tmp_path) -> None:

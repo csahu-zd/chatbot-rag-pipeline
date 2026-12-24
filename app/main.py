@@ -2,7 +2,7 @@
 
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi import BackgroundTasks, FastAPI, File, Form, HTTPException, UploadFile
 from pydantic import BaseModel, Field
 from time import perf_counter
 from uuid import uuid4
@@ -19,7 +19,12 @@ from app.core.config import get_settings
 from app.db.store import SQLiteStore
 from app.db.vector_index import VectorIndexError
 from app.embeddings.factory import create_embedding_provider
-from app.ingestion.chunking import fixed_chunks, paragraph_chunks
+from app.ingestion.chunking import (
+    fixed_chunks,
+    iter_fixed_chunks,
+    iter_paragraph_chunks,
+    paragraph_chunks,
+)
 from app.ingestion.loader import extract_text
 from app.generation.rag import answer_question
 from app.evaluation.metrics import precision_at_k, recall_at_k, reciprocal_rank, ndcg_at_k
@@ -259,71 +264,85 @@ def local_model_status() -> dict:
     return ollama_status(chat_model, embedding_model)
 
 
-@app.post("/documents/upload", tags=["documents"])
+@app.post("/documents/upload", tags=["documents"], status_code=202)
 async def upload_document(
+    background_tasks: BackgroundTasks,
     file: UploadFile = File(...),
     chunk_size: int = Form(700, ge=50, le=10000),
     overlap: int = Form(100, ge=0, le=9999),
     chunking: str = Form("fixed", pattern="^(fixed|paragraph)$"),
     upload_id: str = Form(""),
 ) -> dict:
-    """Extract, chunk, embed, and index while publishing pollable stage diagnostics."""
-    started = perf_counter()
     upload_id = upload_id.strip() or str(uuid4())
     if len(upload_id) > 80:
         raise HTTPException(422, "upload_id must be at most 80 characters")
-    stage = "receiving"
+    if overlap >= chunk_size:
+        raise HTTPException(422, "overlap must be smaller than chunk_size")
+
+    content = await file.read(10 * 1024 * 1024 + 1)
+    if len(content) > 10 * 1024 * 1024:
+        raise HTTPException(
+            413,
+            detail={
+                "error": "file_too_large",
+                "stage": "receiving",
+                "message": "File exceeds the 10 MiB upload limit",
+                "upload_id": upload_id,
+            },
+        )
+    filename = file.filename or "upload"
+    content_type = file.content_type
     _set_upload_progress(
         upload_id,
-        stage,
+        "queued",
         2,
-        details={"filename": file.filename or "upload", "message": "Receiving PDF/document bytes"},
+        details={"filename": filename, "bytes_received": len(content), "message": "Upload queued"},
     )
-    try:
-        content = await file.read(10 * 1024 * 1024 + 1)
-        if len(content) > 10 * 1024 * 1024:
-            raise HTTPException(
-                413,
-                detail={
-                    "error": "file_too_large",
-                    "stage": stage,
-                    "message": "File exceeds the 10 MiB upload limit",
-                    "upload_id": upload_id,
-                },
-            )
-        _set_upload_progress(
-            upload_id, stage, 5, details={"bytes_received": len(content)}
-        )
-        logger.info(
-            "document_upload_bytes_received upload_id=%s document_name=%s bytes_received=%s",
-            upload_id,
-            file.filename or "upload",
-            len(content),
-            extra={"upload_id": upload_id, "document_name": file.filename, "bytes_received": len(content)},
-        )
+    logger.info(
+        "document_upload_bytes_received upload_id=%s document_name=%s bytes_received=%s",
+        upload_id,
+        filename,
+        len(content),
+        extra={"upload_id": upload_id, "document_name": filename, "bytes_received": len(content)},
+    )
+    background_tasks.add_task(
+        _process_document_upload,
+        upload_id,
+        filename,
+        content_type,
+        content,
+        chunk_size,
+        overlap,
+        chunking,
+    )
+    return {"upload_id": upload_id, "status": "queued"}
 
-        stage = "extracting"
+
+async def _process_document_upload(
+    upload_id: str,
+    filename: str,
+    content_type: str | None,
+    content: bytes,
+    chunk_size: int,
+    overlap: int,
+    chunking: str,
+) -> dict:
+    """Run an upload job and publish its progress and result."""
+    started = perf_counter()
+    stage = "extracting"
+    try:
         _set_upload_progress(
             upload_id, stage, 10, details={"message": "Extracting selectable text from file"}
         )
-
         def report_pdf_progress(page_progress: dict) -> None:
             page_number = page_progress["pages_processed"]
             page_count = page_progress["pages_total"]
             extraction_progress = 10 + round(15 * page_number / page_count)
-            _set_upload_progress(
-                upload_id,
-                stage,
-                extraction_progress,
-                details=page_progress,
-            )
+            _set_upload_progress(upload_id, stage, extraction_progress, details=page_progress)
 
         try:
             text = await run_in_threadpool(
-                extract_text,
-                file.filename or "upload.txt",
-                content,
-                report_pdf_progress,
+                extract_text, filename, content, report_pdf_progress
             )
         except ValueError as exc:
             raise HTTPException(
@@ -352,27 +371,17 @@ async def upload_document(
             details={"characters_extracted": len(text), "message": "Text extraction complete"},
         )
 
-        if overlap >= chunk_size:
-            stage = "chunking"
-            raise HTTPException(
-                422,
-                detail={
-                    "error": "invalid_chunk_settings",
-                    "stage": stage,
-                    "message": "overlap must be smaller than chunk_size",
-                    "upload_id": upload_id,
-                },
-            )
         stage = "chunking"
         _set_upload_progress(
             upload_id, stage, 30, details={"message": "Splitting extracted text into chunks"}
         )
-        chunk_function = fixed_chunks if chunking == "fixed" else paragraph_chunks
-        if chunking == "fixed":
-            pieces = await run_in_threadpool(chunk_function, text, chunk_size, overlap)
-        else:
-            pieces = await run_in_threadpool(chunk_function, text, chunk_size)
-        if not pieces:
+        chunk_iterator = (
+            iter_fixed_chunks(text, chunk_size, overlap)
+            if chunking == "fixed"
+            else iter_paragraph_chunks(text, chunk_size)
+        )
+        first_piece = next(chunk_iterator, None)
+        if first_piece is None:
             raise HTTPException(
                 400,
                 detail={
@@ -382,64 +391,79 @@ async def upload_document(
                     "upload_id": upload_id,
                 },
             )
+        batch_size = 128
+        stride = chunk_size - overlap if chunking == "fixed" else chunk_size
+        estimated_chunks = max(1, (len(text) + stride - 1) // stride)
+        total_batches = max(1, (estimated_chunks + batch_size - 1) // batch_size)
+        chunks_embedded = 0
+        batches_completed = 0
+        stage = "embedding"
         _set_upload_progress(
             upload_id,
             stage,
             38,
             details={
-                "chunk_count": len(pieces),
+                "embedding_model": embeddings.model_id,
+                "embedding_dimensions": embeddings.dimensions,
+                "chunks_total": estimated_chunks,
+                "chunks_embedded": chunks_embedded,
+                "batches_total": total_batches,
+                "batches_completed": batches_completed,
                 "chunk_size": chunk_size,
                 "overlap": overlap,
                 "strategy": chunking,
-                "message": "Chunking complete",
+                "message": "Embedding and indexing chunks in bounded batches",
             },
         )
 
-        stage = "embedding"
-        vectors = []
-        batch_size = 128
-        total_batches = (len(pieces) + batch_size - 1) // batch_size
-        _set_upload_progress(
-            upload_id,
-            stage,
-            40,
-            details={
-                "embedding_model": embeddings.model_id,
-                "embedding_dimensions": embeddings.dimensions,
-                "chunks_total": len(pieces),
-                "chunks_embedded": 0,
-                "batches_total": total_batches,
-                "batches_completed": 0,
-                "message": "Loading/using the embedding model and creating chunk vectors",
-            },
-        )
-        for start in range(0, len(pieces), batch_size):
-            batch_vectors = await run_in_threadpool(
-                embeddings.embed_many, pieces[start : start + batch_size]
-            )
-            vectors.extend(batch_vectors)
-            completed = min(start + batch_size, len(pieces))
-            completed_batches = (completed + batch_size - 1) // batch_size
+        def all_pieces():
+            yield first_piece
+            yield from chunk_iterator
+
+        def embedded_batches():
+            nonlocal chunks_embedded, batches_completed, stage
+            chunk_batch: list[str] = []
+            for piece in all_pieces():
+                chunk_batch.append(piece)
+                if len(chunk_batch) < batch_size:
+                    continue
+                yield embed_and_pair(chunk_batch)
+                chunk_batch = []
+            if chunk_batch:
+                yield embed_and_pair(chunk_batch)
+
+        def embed_and_pair(chunk_batch: list[str]) -> list[tuple[str, list[float]]]:
+            nonlocal chunks_embedded, batches_completed, stage
+            stage = "embedding"
+            vectors = embeddings.embed_many(chunk_batch)
+            if len(vectors) != len(chunk_batch):
+                raise RuntimeError(
+                    "Embedding provider returned a different number of vectors than input chunks"
+                )
+            chunks_embedded += len(chunk_batch)
+            batches_completed += 1
+            progress = 40 + round(45 * min(chunks_embedded / estimated_chunks, 1))
             _set_upload_progress(
                 upload_id,
                 stage,
-                40 + round(45 * completed / len(pieces)),
+                progress,
                 details={
-                    "chunks_embedded": completed,
-                    "batches_completed": completed_batches,
-                    "message": f"Embedded {completed} of {len(pieces)} chunks",
+                    "chunks_embedded": chunks_embedded,
+                    "batches_completed": batches_completed,
+                    "message": f"Embedded {chunks_embedded} chunks; indexing batch {batches_completed}",
                 },
             )
+            stage = "indexing"
+            _set_upload_progress(
+                upload_id,
+                stage,
+                progress,
+                details={"message": f"Saving batch {batches_completed}"},
+            )
+            return list(zip(chunk_batch, vectors))
 
-        stage = "indexing"
-        _set_upload_progress(
-            upload_id,
-            stage,
-            90,
-                details={"message": "Writing chunk records to SQLite and vectors to Milvus"},
-        )
         metadata = {
-            "content_type": file.content_type,
+            "content_type": content_type,
             "chunk_size": chunk_size,
             "chunk_overlap": overlap,
             "chunking": chunking,
@@ -447,11 +471,28 @@ async def upload_document(
             "embedding_dimensions": embeddings.dimensions,
         }
         doc_id = await run_in_threadpool(
-            store.add_document,
-            file.filename or "upload",
+            store.add_document_batched,
+            filename,
             text,
             metadata,
-            list(zip(pieces, vectors)),
+            embedded_batches(),
+        )
+        if chunks_embedded == 0:
+            chunks_embedded = await run_in_threadpool(
+                store.get_document_chunk_count, doc_id
+            )
+            batches_completed = (chunks_embedded + batch_size - 1) // batch_size
+        stage = "indexing"
+        _set_upload_progress(
+            upload_id,
+            stage,
+            90,
+            details={
+                "chunks_total": chunks_embedded,
+                "batches_total": batches_completed,
+                "batches_completed": batches_completed,
+                "message": "All chunk batches are indexed",
+            },
         )
         elapsed_ms = round((perf_counter() - started) * 1000, 2)
         _set_upload_progress(
@@ -465,15 +506,15 @@ async def upload_document(
             "document_upload_summary upload_id=%s document_id=%s chunks=%s characters=%s total_ms=%s",
             upload_id,
             doc_id,
-            len(pieces),
+            chunks_embedded,
             len(text),
             elapsed_ms,
             extra={
                 "upload_id": upload_id,
                 "document_id": doc_id,
-                "document_name": file.filename,
+                "document_name": filename,
                 "characters": len(text),
-                "chunks": len(pieces),
+                "chunks": chunks_embedded,
                 "embedding_model": embeddings.model_id,
                 "embedding_dimensions": embeddings.dimensions,
                 "total_ms": elapsed_ms,
@@ -483,9 +524,9 @@ async def upload_document(
         return {
             "upload_id": upload_id,
             "document_id": doc_id,
-            "filename": file.filename,
+            "filename": filename,
             "characters": len(text),
-            "chunks": len(pieces),
+            "chunks": chunks_embedded,
             "embedding_model": embeddings.model_id,
             "embedding_dimensions": embeddings.dimensions,
             "parse_ms": elapsed_ms,
@@ -504,35 +545,32 @@ async def upload_document(
             error=message,
             details={"message": "Upload stopped at this stage"},
         )
-        raise
+        logger.warning(
+            "document_upload_failed upload_id=%s stage=%s message=%s",
+            upload_id,
+            stage,
+            message,
+            extra={"upload_id": upload_id, "stage": stage},
+        )
+        return {}
     except ProviderError as exc:
         _set_upload_progress(
-            upload_id, stage, (_get_upload_progress(upload_id) or {}).get("progress", 0),
-            status="failed", error=str(exc),
+            upload_id,
+            stage,
+            (_get_upload_progress(upload_id) or {}).get("progress", 0),
+            status="failed",
+            error=str(exc),
         )
-        raise HTTPException(
-            502,
-            detail={
-                "error": "embedding_provider_failed",
-                "stage": stage,
-                "message": str(exc),
-                "upload_id": upload_id,
-            },
-        ) from exc
+        return {}
     except VectorIndexError as exc:
         _set_upload_progress(
-            upload_id, stage, (_get_upload_progress(upload_id) or {}).get("progress", 0),
-            status="failed", error=str(exc),
+            upload_id,
+            stage,
+            (_get_upload_progress(upload_id) or {}).get("progress", 0),
+            status="failed",
+            error=str(exc),
         )
-        raise HTTPException(
-            503,
-            detail={
-                "error": "vector_index_failed",
-                "stage": stage,
-                "message": str(exc),
-                "upload_id": upload_id,
-            },
-        ) from exc
+        return {}
     except Exception as exc:
         logger.error(
             "document_upload_failed upload_id=%s stage=%s error_type=%s message=%s",
@@ -549,15 +587,7 @@ async def upload_document(
             status="failed",
             error=f"{type(exc).__name__}: {str(exc)[:400]}",
         )
-        raise HTTPException(
-            500,
-            detail={
-                "error": "upload_processing_failed",
-                "stage": stage,
-                "message": f"{type(exc).__name__}: {str(exc)[:400]}",
-                "upload_id": upload_id,
-            },
-        ) from exc
+        return {}
 
 
 @app.get("/documents/upload/{upload_id}/status", tags=["documents"])

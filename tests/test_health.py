@@ -35,9 +35,12 @@ def test_query_rejects_invalid_top_k() -> None:
 
 def test_upload_search_query_evaluation_and_delete_flow() -> None:
     upload = client.post("/documents/upload", files={"file": ("test-learning.md", b"RAG uses retrieved evidence to ground answers.", "text/markdown")})
-    assert upload.status_code == 200
-    document_id = upload.json()["document_id"]
-    assert upload.json()["embedding_model"] == "hash-blake2b-v1:256"
+    assert upload.status_code == 202
+    upload_state = client.get(
+        f"/documents/upload/{upload.json()['upload_id']}/status"
+    ).json()
+    document_id = upload_state["details"]["document_id"]
+    assert upload_state["details"]["embedding_model"] == "hash-blake2b-v1:256"
 
     search = client.post("/retrieval/search", json={"question": "How does RAG ground answers?", "mode": "keyword"})
     assert search.status_code == 200
@@ -56,6 +59,24 @@ def test_upload_search_query_evaluation_and_delete_flow() -> None:
     assert client.get("/evaluation/runs").json()
     assert client.get("/history").json()
     assert client.post(f"/documents/{document_id}/index").json()["reindexed"]
+    assert client.delete(f"/documents/{document_id}").json() == {"deleted": True}
+
+
+def test_upload_embeds_and_indexes_multiple_batches() -> None:
+    content = "0123456789" * 1300
+    upload = client.post(
+        "/documents/upload",
+        files={"file": ("batched-upload.md", content.encode(), "text/markdown")},
+        data={"chunk_size": "50", "overlap": "0", "chunking": "fixed"},
+    )
+
+    assert upload.status_code == 202
+    result = upload.json()
+    status = client.get(f"/documents/upload/{result['upload_id']}/status").json()
+    assert status["status"] == "complete"
+    assert status["details"]["chunks_total"] == 260
+    assert status["details"]["batches_completed"] == 3
+    document_id = status["details"]["document_id"]
     assert client.delete(f"/documents/{document_id}").json() == {"deleted": True}
 
 

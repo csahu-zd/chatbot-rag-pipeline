@@ -4,11 +4,11 @@ The browser learning UI and Swagger call the same FastAPI routes. SQLite is the 
 
 ## Ingestion path
 
-1. The upload route extracts and normalizes text. The UI polls `GET /documents/upload/{upload_id}/status` to show receiving, extracting, chunking, embedding, and indexing progress, with stage timings and error details.
-2. The chunker creates text segments and metadata.
-3. The configured embedding model creates one vector per segment.
-4. SQLite stores the document, chunk text, metadata, and numeric vector IDs.
-5. Milvus stores the vectors using those numeric IDs.
+1. `POST /documents/upload` accepts the file and returns `202 Accepted` with an upload ID. A FastAPI background task performs ingestion; the UI polls `GET /documents/upload/{upload_id}/status` for stage updates and the final document ID.
+2. The loader extracts the document text. Chunking yields one chunk at a time; the worker collects at most 128 chunks, embeds them, and writes each chunk/vector batch before continuing.
+3. SQLite writes chunk records in batches within a document transaction. Milvus receives each corresponding vector batch. If ingestion fails, SQLite rolls back and already-written vectors are removed.
+
+This bounds the chunk/vector working set, but the current loader still holds the uploaded bytes and extracted document text in memory. The background task and its progress state are also in-process; a server restart loses active jobs and status.
 
 ## Question path
 

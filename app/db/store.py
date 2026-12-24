@@ -8,7 +8,8 @@ import json
 import os
 import sqlite3
 from pathlib import Path
-from typing import Any, Iterator
+from itertools import chain
+from typing import Any, Iterable, Iterator
 from uuid import uuid4
 
 from app.db.vector_index import VectorIndex, VectorIndexError, create_vector_index
@@ -146,11 +147,12 @@ class SQLiteStore:
         name: str,
         metadata: dict[str, Any],
         pieces: list[tuple[str, list[float]]],
+        start_index: int = 0,
     ) -> tuple[list[int], list[list[float]]]:
         model_id = metadata.get("embedding_model", _DEFAULT_MODEL)
         vector_ids: list[int] = []
         vectors: list[list[float]] = []
-        for index, (piece, vector) in enumerate(pieces):
+        for index, (piece, vector) in enumerate(pieces, start=start_index):
             dimensions = int(metadata.get("embedding_dimensions") or len(vector))
             if len(vector) != dimensions:
                 raise VectorIndexError(
@@ -206,38 +208,76 @@ class SQLiteStore:
     def add_document(
         self, name: str, text: str, metadata: dict[str, Any], pieces: list[tuple[str, list[float]]]
     ) -> str:
+        return self.add_document_batched(name, text, metadata, [pieces])
+
+    def add_document_batched(
+        self,
+        name: str,
+        text: str,
+        metadata: dict[str, Any],
+        batches: Iterable[list[tuple[str, list[float]]]],
+    ) -> str:
         digest = hashlib.sha256(text.encode()).hexdigest()
-        dimensions = int(metadata.get("embedding_dimensions") or (len(pieces[0][1]) if pieces else 0))
-        metadata = {
-            **metadata,
-            "embedding_model": metadata.get("embedding_model", _DEFAULT_MODEL),
-            "embedding_dimensions": dimensions,
-            "sha256": digest,
-        }
+        model_id = metadata.get("embedding_model", _DEFAULT_MODEL)
         old_vectors: list[dict[str, Any]] = []
-        with self._connect() as db:
-            existing = db.execute(
-                "SELECT id,metadata FROM documents WHERE json_extract(metadata, '$.sha256')=?",
-                (digest,),
-            ).fetchone()
-            if existing:
-                doc_id = existing["id"]
-                previous = json.loads(existing["metadata"])
-                if previous.get("embedding_model", _DEFAULT_MODEL) == metadata["embedding_model"]:
-                    return doc_id
-                old_vectors = self.get_vector_records(doc_id)
-                db.execute(
-                    "UPDATE documents SET name=?,text=?,metadata=? WHERE id=?",
-                    (name, text, json.dumps(metadata), doc_id),
+        inserted_vectors: list[dict[str, Any]] = []
+        try:
+            with self._connect() as db:
+                existing = db.execute(
+                    "SELECT id,metadata FROM documents WHERE json_extract(metadata, '$.sha256')=?",
+                    (digest,),
+                ).fetchone()
+                if existing:
+                    doc_id = existing["id"]
+                    previous = json.loads(existing["metadata"])
+                    if previous.get("embedding_model", _DEFAULT_MODEL) == model_id:
+                        return doc_id
+                    old_vectors = self.get_vector_records(doc_id)
+
+                batch_iterator = iter(batches)
+                first_batch = next(batch_iterator, [])
+                dimensions = int(
+                    metadata.get("embedding_dimensions")
+                    or (len(first_batch[0][1]) if first_batch else 0)
                 )
-                db.execute("DELETE FROM chunks WHERE document_id=?", (doc_id,))
-            else:
-                doc_id = str(uuid4())
-                db.execute(
-                    "INSERT INTO documents VALUES(?,?,?,?)", (doc_id, name, text, json.dumps(metadata))
-                )
-            ids, vectors = self._insert_chunks(db, doc_id, name, metadata, pieces)
-            self._add_vectors(metadata, ids, vectors)
+                document_metadata = {
+                    **metadata,
+                    "embedding_model": model_id,
+                    "embedding_dimensions": dimensions,
+                    "sha256": digest,
+                }
+                if existing:
+                    db.execute(
+                        "UPDATE documents SET name=?,text=?,metadata=? WHERE id=?",
+                        (name, text, json.dumps(document_metadata), doc_id),
+                    )
+                    db.execute("DELETE FROM chunks WHERE document_id=?", (doc_id,))
+                else:
+                    doc_id = str(uuid4())
+                    db.execute(
+                        "INSERT INTO documents VALUES(?,?,?,?)",
+                        (doc_id, name, text, json.dumps(document_metadata)),
+                    )
+
+                start_index = 0
+                for batch in chain((first_batch,), batch_iterator):
+                    ids, vectors = self._insert_chunks(
+                        db, doc_id, name, document_metadata, batch, start_index
+                    )
+                    inserted_vectors.extend(
+                        {
+                            "vector_id": vector_id,
+                            "embedding_model": model_id,
+                            "embedding_dimensions": dimensions,
+                        }
+                        for vector_id in ids
+                    )
+                    self._add_vectors(document_metadata, ids, vectors)
+                    start_index += len(batch)
+        except Exception:
+            self._remove_records(inserted_vectors)
+            raise
+
         self._remove_records(old_vectors)
         return doc_id
 
@@ -262,6 +302,14 @@ class SQLiteStore:
         with self._connect() as db:
             row = db.execute("SELECT * FROM documents WHERE id=?", (document_id,)).fetchone()
             return dict(row) | {"metadata": json.loads(row["metadata"])} if row else None
+
+    def get_document_chunk_count(self, document_id: str) -> int:
+        with self._connect() as db:
+            row = db.execute(
+                "SELECT COUNT(*) AS chunk_count FROM chunks WHERE document_id=?",
+                (document_id,),
+            ).fetchone()
+        return int(row["chunk_count"])
 
     def reindex_document(
         self,

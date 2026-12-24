@@ -98,7 +98,7 @@ HF_EMBEDDING_DIMENSIONS=768</pre>
   <section class="grid">
     <article class="card" id="upload">
       <h2><span class="step">1</span>Upload and index</h2>
-      <p class="muted">Follow live progress through receive, extract, chunk, embed, and index. Text and metadata go to SQLite; vectors go to FAISS.</p>
+      <p class="muted">The upload returns a job ID while a background task extracts text, then chunks, embeds, and indexes batches. Text and metadata go to SQLite; vectors go to Milvus.</p>
       <label for="file">Document</label><input id="file" type="file" accept=".txt,.md,.markdown,.pdf,.docx">
       <div class="inline">
         <div><label for="chunkSize">Chunk size (characters)</label><input id="chunkSize" type="number" min="50" max="10000" value="700"></div>
@@ -271,23 +271,27 @@ HF_EMBEDDING_DIMENSIONS=768</pre>
     const form = new FormData(); form.append('file',file); form.append('chunk_size',$('chunkSize').value); form.append('overlap',$('overlap').value); form.append('chunking',$('chunking').value); form.append('upload_id',uploadId);
     const progressBox=$('uploadProgressOut'), progressBar=$('uploadProgressBar');
     progressBox.hidden=false; progressBar.value=0; $('uploadProgressLabel').textContent='Starting upload'; $('uploadProgressSummary').textContent='Waiting for backend stage updates�'; $('uploadProgressDetails').textContent='';
-    const request = callApi({method:'POST',path:'/documents/upload',form,out:'uploadOut',explanation:'Backend stages: receive bytes, extract text, split into chunks, embed in batches, write metadata/chunks to SQLite and vectors to FAISS.'});
-    let requestFinished=false; request.then(()=>{requestFinished=true;});
-    while(!requestFinished) {
+    const result = await callApi({method:'POST',path:'/documents/upload',form,out:'uploadOut',explanation:'The API queues an upload job and returns its ID. A background worker extracts text, chunks, embeds, and saves bounded batches to SQLite and Milvus.'});
+    if(!result.ok) return;
+    let state;
+    while(!state || (state.status!=='complete' && state.status!=='failed')) {
       await new Promise(resolve=>setTimeout(resolve,700));
       try {
         const response=await fetch(`/documents/upload/${encodeURIComponent(uploadId)}/status`,{headers:authHeaders()});
         if(!response.ok) continue;
-        const state=await response.json();
+        state=await response.json();
         progressBar.value=state.progress||0;
         $('uploadProgressLabel').textContent=`${state.progress||0}% - ${state.stage} - ${state.status}`;
         $('uploadProgressSummary').textContent=`${state.details?.message||''} | elapsed ${state.elapsed_ms??0} ms${state.stage_elapsed_ms==null?'':` | this stage ${state.stage_elapsed_ms} ms`}`;
         $('uploadProgressDetails').textContent=JSON.stringify(state,null,2);
-        if(state.status==='complete'||state.status==='failed') break;
-      } catch (_) { /* The POST response below still reports failure if polling is unavailable. */ }
+      } catch (_) { /* Keep polling; the status endpoint is authoritative for the background job. */ }
     }
-    const result=await request;
-    if(result.ok){$('selectedId').value=result.data.document_id;$('evalDocId').value=result.data.document_id;refreshDocuments();}
+    if(state.status==='complete') {
+      const documentId=state.details.document_id;
+      $('selectedId').value=documentId; $('evalDocId').value=documentId; refreshDocuments();
+    } else {
+      show('uploadOut',state.error||'Upload processing failed. See the job status for details.');
+    }
   };
   $('refreshDocs').onclick = refreshDocuments;
   $('vectorStatusBtn').onclick = () => callApi({method:'GET',path:'/vectors/status',out:'docOut',explanation:'FAISS stores vectors; SQLite stores document text and maps FAISS IDs back to chunks.'});
