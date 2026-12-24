@@ -1,0 +1,8 @@
+{
+  "dataset_version": "rag-basics-v1",
+  "description": "Starter evaluation cases. Replace the placeholder with the uploaded document ID.",
+  "questions": [
+    {"question": "Why use overlap when chunking?", "reference_answer": "Overlap can preserve a sentence across a chunk boundary.", "relevant_document_ids": ["<document-id>"]},
+    {"question": "When can keyword search help?", "reference_answer": "Keyword search can be strong for exact names, IDs, and error messages.", "relevant_document_ids": ["<document-id>"]}
+  ]
+}

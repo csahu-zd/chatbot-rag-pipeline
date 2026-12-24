@@ -1,0 +1,38 @@
+[build-system]
+requires = ["setuptools==80.9.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "genai-learning-lab"
+version = "0.1.0"
+description = "A practical, offline-friendly course in RAG and agentic AI"
+requires-python = ">=3.11,<3.13"
+dependencies = [
+  "fastapi==0.115.12",
+  "uvicorn[standard]==0.34.2",
+  "python-multipart==0.0.20",
+  "python-dotenv==1.1.0",
+  "mcp>=2,<3",
+  "pymilvus==3.0.5",
+]
+
+[project.optional-dependencies]
+dev = ["httpx==0.28.1", "pytest==8.3.5", "ruff==0.11.9"]
+documents = ["pypdf==5.4.0", "python-docx==1.1.2"]
+openai = ["openai==1.78.1"]
+huggingface = ["huggingface_hub>=0.34,<1"]
+local-hf = ["torch>=2.6,<2.9", "transformers>=4.51,<5"]
+langgraph = ["langgraph>=1,<2"]
+langchain = ["langchain>=1,<2"]
+ragas = ["ragas==0.2.15"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.setuptools.packages.find]
+include = ["app*"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+

@@ -1,0 +1,336 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>GenAI Learning Lab</title>
+  <style>
+    :root { color-scheme: light; --ink:#18262d; --muted:#52666e; --line:#d7e0e2; --paper:#f5f8f7; --white:#fff; --teal:#087e78; --pale:#e6f3f1; --amber:#fff3d6; }
+    * { box-sizing:border-box; }
+    body { margin:0; background:var(--paper); color:var(--ink); font:15px/1.55 "Segoe UI",system-ui,sans-serif; }
+    header { background:#12353a; color:white; padding:28px max(22px,calc((100vw - 1180px)/2)); }
+    header h1 { margin:0 0 5px; font-size:clamp(24px,4vw,34px); }
+    header p { margin:0; max-width:850px; color:#d7e9e7; }
+    main { max-width:1180px; margin:auto; padding:22px; }
+    .intro,.card,.result-box { background:var(--white); border:1px solid var(--line); border-radius:12px; padding:18px; margin-bottom:16px; }
+    .intro h2,.card h2 { margin:0 0 5px; font-size:20px; }
+    .muted,.hint { color:var(--muted); }
+    .chain { display:flex; flex-wrap:wrap; align-items:center; gap:7px; margin:14px 0 5px; }
+    .chip { background:var(--pale); border:1px solid #c8e5e1; border-radius:20px; padding:4px 10px; font-size:13px; }
+    .arrow { color:#658087; }
+    nav { display:flex; flex-wrap:wrap; gap:8px; margin:16px 0; }
+    nav a { color:#075c58; background:white; border:1px solid var(--line); border-radius:7px; padding:7px 10px; text-decoration:none; font-size:14px; }
+    nav a:hover { background:var(--pale); }
+    .grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:16px; }
+    .wide { grid-column:1/-1; }
+    .step { display:inline-grid; place-items:center; width:26px; height:26px; border-radius:50%; background:#12353a; color:white; font-weight:700; margin-right:7px; font-size:13px; }
+    label { display:block; margin:10px 0 4px; font-weight:600; font-size:14px; }
+    input,select,textarea { width:100%; border:1px solid #b9c9cc; border-radius:7px; padding:9px 10px; color:var(--ink); background:#fff; font:inherit; }
+    textarea { min-height:84px; resize:vertical; }
+    input[type=checkbox] { width:auto; margin-right:6px; }
+    .inline { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:10px; }
+    button { border:0; border-radius:7px; padding:9px 13px; margin-top:12px; color:white; background:var(--teal); font-family:inherit; font-size:14px; font-weight:600; cursor:pointer; }
+    button.secondary { background:#435d64; }
+    button.danger { background:#a23b32; }
+    button.small { margin:3px 4px 3px 0; padding:5px 8px; font-size:12px; }
+    button:disabled { opacity:.55; cursor:wait; }
+    pre { white-space:pre-wrap; overflow-wrap:anywhere; background:#f0f4f4; border:1px solid var(--line); border-radius:7px; padding:12px; max-height:440px; overflow:auto; font:12px/1.5 Consolas,monospace; }
+    .result-box { padding:12px; margin-top:12px; }
+    .graph-visual { border-top:1px solid var(--line); margin-top:14px; padding-top:12px; }
+    .graph-visual h3 { margin:0 0 6px; font-size:17px; }
+    .graph-trace { display:flex; flex-wrap:wrap; gap:8px; padding:0; margin:10px 0; list-style:none; }
+    .doc-row { padding:10px 0; border-bottom:1px solid var(--line); overflow-wrap:anywhere; }
+    .callout { background:var(--amber); border-color:#f0d999; }
+    .status { font-size:13px; }
+    .ok { color:#087349; } .bad { color:#a23b32; }
+    details { margin-top:10px; }
+    @media(max-width:760px) { .grid { grid-template-columns:1fr; } .wide { grid-column:auto; } .inline { grid-template-columns:1fr; } main { padding:14px; } }
+  </style>
+</head>
+<body>
+<header>
+  <h1>GenAI Learning Lab</h1>
+  <p>A guided control panel for the backend you are learning. Each button calls a real FastAPI endpoint; responses show the data the backend returned.</p>
+</header>
+<main>
+  <section class="intro">
+    <h2>How the pieces connect</h2>
+    <p class="muted">The browser is only a client. It sends HTTP requests; Python routes validate them and call the ingestion, retrieval, generation, evaluation, or agent code. SQLite keeps documents, chunks, metadata, and history; FAISS stores and searches vectors.</p>
+    <div class="chain"><span class="chip">Browser UI</span><span class="arrow">→</span><span class="chip">FastAPI route</span><span class="arrow">→</span><span class="chip">Python pipeline</span><span class="arrow">→</span><span class="chip">SQLite / provider</span><span class="arrow">→</span><span class="chip">JSON response</span></div>
+    <p id="health" class="status muted">Checking backend…</p>
+    <div class="result-box callout">
+      <strong>Active model configuration</strong>
+      <p id="modelSummary" class="muted">Loading provider details from the backend…</p>
+      <details><summary>Local Hugging Face models (default) and optional hosted models</summary>
+        <p>The default runs Hugging Face weights directly on this computer using Transformers: Qwen3 1.7B for chat and all-MiniLM-L6-v2 for embeddings. The first request downloads the model files (about 4 GB and 90 MB); subsequent starts use the local cache. CPU-only, no token, Ollama, hosted inference, or payment required. On an i5, first startup/download and answer generation can take a while.</p>
+        <p>Install into the project virtual environment with <code>python -m pip install 'torch&gt;=2.6,&lt;2.9' --index-url https://download.pytorch.org/whl/cpu</code> and <code>python -m pip install -e '.[local-hf]'</code>. Then start Uvicorn from this terminal. Upload the documents again or re-index them because embeddings now use 384 dimensions.</p>
+        <p>The default uses Hugging Face open-weight models directly on your computer through Transformers: Qwen3 1.7B for chat and all-MiniLM-L6-v2 for embeddings. No token, cloud inference, Ollama service, or payment is needed. The first use downloads model files; after that they are cached.</p>
+        <p>Defaults in <code>.env</code> are <code>LLM_PROVIDER=hf_local</code> and <code>EMBEDDING_PROVIDER=hf_local</code>. Install PyTorch CPU and the project extra as shown above, then restart Uvicorn in your terminal.</p>
+        <p>Set these in the project’s untracked <code>.env</code> file, save, and restart Uvicorn. Do not enter your secret API key in this page.</p>
+        <p><strong>OpenAI hosted chat and embeddings:</strong></p>
+        <pre>LLM_PROVIDER=openai
+EMBEDDING_PROVIDER=openai
+OPENAI_MODEL=gpt-4o-mini
+OPENAI_EMBEDDING_MODEL=text-embedding-3-small
+OPENAI_EMBEDDING_DIMENSIONS=1536
+OPENAI_API_KEY=your_key_in_local_env_file</pre>
+        <p><strong>Hugging Face hosted open-weight chat:</strong></p>
+        <p>Install the optional SDK once in the project venv with <code>python -m pip install -e '.[openai]'</code> (the adapter uses its OpenAI-compatible client).</p>
+        <pre>LLM_PROVIDER=huggingface
+HF_CHAT_MODEL=openai/gpt-oss-20b:fastest
+HF_TOKEN=your_hugging_face_token
+EMBEDDING_PROVIDER=huggingface
+HF_EMBEDDING_MODEL=BAAI/bge-base-en-v1.5
+HF_EMBEDDING_DIMENSIONS=768</pre>
+        <p>For both HF chat and embeddings, install <code>python -m pip install -e '.[openai,huggingface]'</code>. The embedding adapter uses the official Hugging Face Hub inference client.</p>
+        <p>The HF option calls Hugging Face Inference Providers; it downloads no weights into this project. Your token needs inference access, and availability/charges depend on the selected model/provider.</p>
+        <p>After restarting, re-index each existing document. Its vectors were created by the previous embedding model. The API blocks search until all documents use the active embedding model.</p>
+      </details>
+    </div>
+    <label for="apiKey">Optional API key <span class="muted">(only needed if API_KEY is configured)</span></label>
+    <input id="apiKey" type="password" autocomplete="off" placeholder="X-API-Key value; kept in this page only">
+    <nav>
+      <a href="#upload">1 Upload</a><a href="#documents">2 Documents</a><a href="#retrieval">3 Retrieval</a><a href="#rag">4 RAG answer</a><a href="#evaluation">5 Evaluation</a><a href="#agent">6 Agent</a><a href="#history">7 History</a>
+        <a href="#langgraph">5 LangGraph Q&amp;A</a>
+    </nav>
+  </section>
+
+  <section class="grid">
+    <article class="card" id="upload">
+      <h2><span class="step">1</span>Upload and index</h2>
+      <p class="muted">Follow live progress through receive, extract, chunk, embed, and index. Text and metadata go to SQLite; vectors go to FAISS.</p>
+      <label for="file">Document</label><input id="file" type="file" accept=".txt,.md,.markdown,.pdf,.docx">
+      <div class="inline">
+        <div><label for="chunkSize">Chunk size (characters)</label><input id="chunkSize" type="number" min="50" max="10000" value="700"></div>
+        <div><label for="overlap">Overlap</label><input id="overlap" type="number" min="0" value="100"></div>
+        <div><label for="chunking">Strategy</label><select id="chunking"><option value="fixed">Fixed size</option><option value="paragraph">Paragraph aware</option></select></div>
+      </div>
+      <button id="uploadBtn">Upload and index document</button>
+      <p class="hint">The response includes a document ID. Select a row below to use it in later steps.</p>
+      <div id="uploadProgressOut" class="result-box" hidden aria-live="polite">
+        <strong id="uploadProgressLabel">Waiting for upload</strong>
+        <progress id="uploadProgressBar" max="100" value="0" style="width:100%"></progress>
+        <p id="uploadProgressSummary" class="muted"></p>
+        <details><summary>Stage diagnostics</summary><pre id="uploadProgressDetails"></pre></details>
+      </div>
+      <div id="uploadOut" class="result-box" hidden></div>
+    </article>
+
+    <article class="card" id="documents">
+      <h2><span class="step">2</span>Inspect documents</h2>
+      <p class="muted">List stored documents, view extracted text and metadata, rebuild chunks, or delete a document and its chunks.</p>
+      <button id="refreshDocs" class="secondary">GET /documents · Refresh list</button>
+      <button id="vectorStatusBtn" class="secondary">GET /vectors/status - FAISS index</button>
+      <div id="docList" class="result-box"><span class="muted">Load the list to begin.</span></div>
+      <label for="selectedId">Selected document ID</label><input id="selectedId" placeholder="Select a document above or paste its ID">
+      <div id="docOut" class="result-box" hidden></div>
+    </article>
+
+    <article class="card" id="retrieval">
+      <h2><span class="step">3</span>Compare retrieval</h2>
+      <p class="muted">Retrieval finds candidate chunks before answer generation. Semantic mode uses the local Hugging Face MiniLM embeddings; keyword mode favors exact terms; hybrid combines both. The optional reranker reorders candidates by token overlap.</p>
+      <label for="searchQuestion">Question / search query</label><textarea id="searchQuestion">When can keyword search help?</textarea>
+      <div class="inline">
+        <div><label for="searchMode">Mode</label><select id="searchMode"><option>hybrid</option><option>semantic</option><option>keyword</option></select></div>
+        <div><label for="topK">Top K</label><input id="topK" type="number" min="1" max="50" value="5"></div>
+        <div><label for="filterName">Filter by filename (optional)</label><input id="filterName" placeholder="rag_basics.md"></div>
+      </div>
+      <label><input id="rerank" type="checkbox">Apply token-overlap reranker</label>
+      <button id="searchBtn">POST /retrieval/search</button>
+      <div id="searchOut" class="result-box" hidden></div>
+    </article>
+
+    <article class="card" id="rag">
+      <h2><span class="step">4</span>Ask with RAG</h2>
+      <p class="muted">The backend uses local Qwen3 1.7B to answer from retrieved passages. It asks for a complete, evidence-based answer with citations. Qwen runs on CPU here, so generation may take time; the response shows whether the LLM was invoked, the sources, and stage timings.</p>
+      <label for="ragQuestion">Question</label><textarea id="ragQuestion">When can keyword search help?</textarea>
+      <label for="minScore">Minimum retrieval score</label><input id="minScore" type="number" min="-1" max="1" step="0.01" value="0.01">
+      <button id="ragBtn">POST /rag/query</button>
+      <button id="langchainBtn" class="secondary">POST /rag/langchain-query (LangChain)</button>
+      <p class="hint">Same documents and model, with retrieval, prompt preparation, and generation composed as LangChain runnables.</p>
+      <div id="ragOut" class="result-box" hidden></div>
+    </article>
+
+    <article class="card wide" id="langgraph">
+      <h2><span class="step">5</span>Ask with LangGraph</h2>
+      <p class="muted">The graph classifies your request, then conditionally routes it to a calculator, document retrieval and answer composition, or a clarification response. Document answers include source chunks and citation IDs.</p>
+      <div class="chain" aria-label="LangGraph workflow">
+        <span class="chip">classify</span><span class="arrow">→</span><span class="chip">calculator</span><span class="arrow">or</span><span class="chip">retrieve → compose</span><span class="arrow">or</span><span class="chip">clarify</span><span class="arrow">→</span><span class="chip">END</span>
+      </div>
+      <label for="graphQuestion">Question or arithmetic expression</label><textarea id="graphQuestion">What does the document say about keyword search?</textarea>
+      <button id="graphBtn">POST /rag/langgraph-query</button>
+      <p class="hint">Try a question answered by an uploaded document, <code>12 / 3</code>, or <code>help</code>. Compare the node trace with the answer and evidence.</p>
+      <div id="graphOut" class="result-box" hidden></div>
+    </article>
+
+    <article class="card" id="evaluation">
+      <h2><span class="step">6</span>Evaluate retrieval</h2>
+      <p class="muted">Give the evaluator a question and the document ID you believe is relevant. It runs retrieval and computes Precision@k, Recall@k, MRR, and NDCG from those labels. Scores depend on your labels.</p>
+      <label for="evalQuestion">Evaluation question</label><textarea id="evalQuestion">When can keyword search help?</textarea>
+      <label for="evalDocId">Relevant document ID</label><input id="evalDocId" placeholder="Select a document above">
+      <button id="evalBtn">POST /evaluation/run</button>
+      <button id="evalRunsBtn" class="secondary">GET /evaluation/runs</button>
+      <div id="evalOut" class="result-box" hidden></div>
+    </article>
+
+    <article class="card" id="agent">
+      <h2><span class="step">7</span>Try the bounded agent</h2>
+      <p class="muted">The agent calls tools through MCP: safe arithmetic, document search, document details, and document statistics. Try <code>2 + 2</code>, a document question, or <code>document stats: &lt;document_id&gt;</code>. Tool steps report the MCP tool used. No shell or arbitrary code is available. External MCP clients can connect to <code>http://127.0.0.1:8000/mcp</code>.</p>
+      <label for="agentQuestion">Request</label><textarea id="agentQuestion">12 / 3</textarea>
+      <button id="agentBtn">POST /agents/run</button>
+      <div id="agentOut" class="result-box" hidden></div>
+    </article>
+
+    <article class="card wide" id="history">
+      <h2><span class="step">8</span>Review activity</h2>
+      <p class="muted">RAG questions are saved with request IDs and source IDs. Evaluation runs store their configuration, timestamp, and results.</p>
+      <button id="historyBtn" class="secondary">GET /history</button>
+      <div id="historyOut" class="result-box" hidden></div>
+    </article>
+  </section>
+  <section class="intro callout"><strong>Learning note:</strong> A button here is not a substitute for reading the backend. Use the endpoint name shown in each result and follow the corresponding route in <code>app/main.py</code>, then into the module described above. Swagger remains available at <a href="/docs">/docs</a>.</section>
+</main>
+<script>
+  const $ = (id) => document.getElementById(id);
+  const jsonText = (value) => JSON.stringify(value, null, 2);
+  const show = (id, content) => { const box = $(id); box.hidden = false; box.replaceChildren(); const pre = document.createElement('pre'); pre.textContent = typeof content === 'string' ? content : jsonText(content); box.append(pre); };
+  const authHeaders = () => { const key = $('apiKey').value.trim(); return key ? {'X-API-Key': key} : {}; };
+  async function callApi({method, path, body, form, out, explanation}) {
+    const box = $(out); box.hidden = false; box.replaceChildren(); const pending = document.createElement('p'); pending.textContent = `Calling ${method} ${path}…`; box.append(pending);
+    const headers = authHeaders(); if (body !== undefined) headers['Content-Type'] = 'application/json';
+    const displayRequest = body !== undefined ? body : (form ? Object.fromEntries(Array.from(form.entries()).map(([key,value])=>[key,value instanceof File ? `[file: ${value.name}]` : value])) : undefined);
+    try {
+      const response = await fetch(path, {method, headers, body: body !== undefined ? JSON.stringify(body) : form});
+      const text = await response.text(); let data; try { data = JSON.parse(text); } catch { data = text; }
+      box.replaceChildren(); const note = document.createElement('p'); note.className = response.ok ? 'ok' : 'bad'; note.textContent = `${method} ${path} → HTTP ${response.status}`; box.append(note);
+      const exp = document.createElement('p'); exp.className = 'muted'; exp.textContent = explanation; box.append(exp);
+      const reqTitle = document.createElement('strong'); reqTitle.textContent = 'Request'; box.append(reqTitle);
+      const reqPre = document.createElement('pre'); reqPre.textContent = displayRequest === undefined ? '(no body)' : jsonText(displayRequest); box.append(reqPre);
+      const resTitle = document.createElement('strong'); resTitle.textContent = 'Backend response'; box.append(resTitle);
+      const resPre = document.createElement('pre'); resPre.textContent = jsonText(data); box.append(resPre);
+      return {ok: response.ok, data};
+    } catch (error) { show(out, `Could not reach the backend: ${error.message}. Is Uvicorn running?`); return {ok:false}; }
+  }
+  const queryOptions = () => {
+    const name = $('filterName').value.trim();
+    return {question: $('searchQuestion').value.trim(), top_k: Number($('topK').value), mode: $('searchMode').value, rerank: $('rerank').checked, metadata_filter: name ? {document_name:name} : null};
+  };
+  async function refreshDocuments() {
+    const result = await callApi({method:'GET', path:'/documents', out:'docOut', explanation:'Backend: list_documents reads document IDs and metadata from SQLite.'});
+    if (!result.ok) return;
+    const list = $('docList'); list.replaceChildren();
+    if (!result.data.length) { list.textContent = 'No documents indexed yet. Upload one in step 1.'; return; }
+    result.data.forEach((doc) => {
+      const row = document.createElement('div'); row.className = 'doc-row';
+      const title = document.createElement('strong'); title.textContent = `${doc.name} `; row.append(title);
+      const id = document.createElement('code'); id.textContent = doc.id; row.append(id);
+      const select = document.createElement('button'); select.className='small'; select.textContent='Use this ID'; select.onclick=()=>{$('selectedId').value=doc.id;$('evalDocId').value=doc.id;}; row.append(select);
+      const detail = document.createElement('button'); detail.className='small secondary'; detail.textContent='View stored text'; detail.onclick=()=>callApi({method:'GET',path:`/documents/${encodeURIComponent(doc.id)}`,out:'docOut',explanation:'Backend: load the saved document record and extracted text.'}); row.append(detail);
+      const index = document.createElement('button'); index.className='small secondary'; index.textContent='Re-index'; index.onclick=()=>callApi({method:'POST',path:`/documents/${encodeURIComponent(doc.id)}/index`,out:'docOut',explanation:'Backend: rebuild this document’s chunks and vectors using its saved chunk settings.'}).then(refreshDocuments); row.append(index);
+      const del = document.createElement('button'); del.className='small danger'; del.textContent='Delete'; del.onclick=async()=>{if(confirm(`Delete ${doc.name} and its chunks?`)){await callApi({method:'DELETE',path:`/documents/${encodeURIComponent(doc.id)}`,out:'docOut',explanation:'Backend: remove the document and associated chunks from SQLite.'});refreshDocuments();}}; row.append(del);
+      list.append(row);
+    });
+  }
+  function renderLangGraphResult(data) {
+    if (!data) return;
+    const box = $('graphOut');
+    const panel = document.createElement('section'); panel.className = 'graph-visual';
+    const title = document.createElement('h3'); title.textContent = 'Graph result'; panel.append(title);
+    const answer = document.createElement('p'); answer.textContent = data.answer || 'No answer returned.'; panel.append(answer);
+    const citations = document.createElement('p'); citations.className = 'muted';
+    const citationIds = data.structured?.citation_ids || [];
+    citations.textContent = citationIds.length ? `Citation IDs: ${citationIds.map(id => `[${id}]`).join(' ')}` : 'Citation IDs: none';
+    panel.append(citations);
+
+    const traceTitle = document.createElement('strong'); traceTitle.textContent = 'Executed nodes'; panel.append(traceTitle);
+    const trace = document.createElement('ol'); trace.className = 'graph-trace';
+    (data.steps || []).forEach(step => {
+      const item = document.createElement('li');
+      const details = Object.entries(step).filter(([key]) => key !== 'node').map(([key,value]) => `${key}: ${value}`).join(' · ');
+      item.textContent = details ? `${step.node} · ${details}` : step.node;
+      trace.append(item);
+    });
+    panel.append(trace);
+
+    const sources = document.createElement('div'); sources.className = 'graph-sources';
+    const sourceTitle = document.createElement('strong'); sourceTitle.textContent = `Evidence (${(data.sources || []).length})`; sources.append(sourceTitle);
+    (data.sources || []).forEach(source => {
+      const row = document.createElement('div'); row.className = 'graph-source';
+      const id = document.createElement('strong'); id.textContent = `[${source.chunk_id}] `; row.append(id);
+      const documentName = document.createElement('span'); documentName.className = 'muted';
+      documentName.textContent = source.document_name || source.filename || source.document_id || 'Indexed document'; row.append(documentName);
+      const text = document.createElement('p'); text.textContent = source.text || ''; row.append(text);
+      sources.append(row);
+    });
+    panel.append(sources);
+    box.append(panel);
+  }
+  $('uploadBtn').onclick = async () => {
+    const file = $('file').files[0]; if (!file) { show('uploadOut','Choose a document first.'); return; }
+    const uploadId = crypto.randomUUID();
+    const form = new FormData(); form.append('file',file); form.append('chunk_size',$('chunkSize').value); form.append('overlap',$('overlap').value); form.append('chunking',$('chunking').value); form.append('upload_id',uploadId);
+    const progressBox=$('uploadProgressOut'), progressBar=$('uploadProgressBar');
+    progressBox.hidden=false; progressBar.value=0; $('uploadProgressLabel').textContent='Starting upload'; $('uploadProgressSummary').textContent='Waiting for backend stage updates�'; $('uploadProgressDetails').textContent='';
+    const request = callApi({method:'POST',path:'/documents/upload',form,out:'uploadOut',explanation:'Backend stages: receive bytes, extract text, split into chunks, embed in batches, write metadata/chunks to SQLite and vectors to FAISS.'});
+    let requestFinished=false; request.then(()=>{requestFinished=true;});
+    while(!requestFinished) {
+      await new Promise(resolve=>setTimeout(resolve,700));
+      try {
+        const response=await fetch(`/documents/upload/${encodeURIComponent(uploadId)}/status`,{headers:authHeaders()});
+        if(!response.ok) continue;
+        const state=await response.json();
+        progressBar.value=state.progress||0;
+        $('uploadProgressLabel').textContent=`${state.progress||0}% - ${state.stage} - ${state.status}`;
+        $('uploadProgressSummary').textContent=`${state.details?.message||''} | elapsed ${state.elapsed_ms??0} ms${state.stage_elapsed_ms==null?'':` | this stage ${state.stage_elapsed_ms} ms`}`;
+        $('uploadProgressDetails').textContent=JSON.stringify(state,null,2);
+        if(state.status==='complete'||state.status==='failed') break;
+      } catch (_) { /* The POST response below still reports failure if polling is unavailable. */ }
+    }
+    const result=await request;
+    if(result.ok){$('selectedId').value=result.data.document_id;$('evalDocId').value=result.data.document_id;refreshDocuments();}
+  };
+  $('refreshDocs').onclick = refreshDocuments;
+  $('vectorStatusBtn').onclick = () => callApi({method:'GET',path:'/vectors/status',out:'docOut',explanation:'FAISS stores vectors; SQLite stores document text and maps FAISS IDs back to chunks.'});
+  $('searchBtn').onclick = () => callApi({method:'POST',path:'/retrieval/search',body:queryOptions(),out:'searchOut',explanation:'Backend: embed query, score indexed chunks, optionally apply metadata filter and lexical reranking.'});
+  $('ragBtn').onclick = () => {
+    const mode = ['openai','huggingface','hf_local','ollama'].includes(activeModels.llm_provider) ? `${activeModels.llm_provider} chat (${activeModels.llm_model})` : 'deterministic local sentence selection (no LLM call)';
+    callApi({method:'POST',path:'/rag/query',body:{...queryOptions(),question:$('ragQuestion').value.trim(),min_score:Number($('minScore').value)},out:'ragOut',explanation:`Backend: embed with ${activeModels.embedding_model || 'active embedding provider'} → retrieve context → enforce score/context limits → construct prompt → answer using ${mode} → save history. The response reports the model names and stage timings.`});
+  };
+  $('langchainBtn').onclick = () => callApi({method:'POST',path:'/rag/langchain-query',body:{...queryOptions(),question:$('ragQuestion').value.trim(),min_score:Number($('minScore').value)},out:'ragOut',explanation:`LangChain path: compose retrieve -> prepare evidence -> prompt -> configured ${activeModels.llm_model || 'chat model'}. Same indexed documents and embedding model as /rag/query.`});  $('evalBtn').onclick = () => {
+    const id=$('evalDocId').value.trim(); if(!id){show('evalOut','Select or enter the ID of a relevant document first.');return;}
+    const body={questions:[{question:$('evalQuestion').value.trim(),relevant_document_ids:[id]}],top_k:Number($('topK').value),mode:$('searchMode').value};
+    callApi({method:'POST',path:'/evaluation/run',body,out:'evalOut',explanation:'Backend: retrieve for each labeled question, calculate ranking metrics, and persist run config/results.'});
+  };
+  $('evalRunsBtn').onclick = () => callApi({method:'GET',path:'/evaluation/runs',out:'evalOut',explanation:'Backend: load saved evaluation runs from SQLite.'});
+  $('agentBtn').onclick = () => callApi({method:'POST',path:'/agents/run',body:{question:$('agentQuestion').value.trim(),top_k:Number($('topK').value),mode:'hybrid'},out:'agentOut',explanation:'Backend: route this request to a bounded MCP tool (calculator, search_documents, get_document_details, or get_document_stats), then return the tool result and protocol step.'});
+  $('graphBtn').onclick = async () => {
+    const name=$('filterName').value.trim();
+    const body={question:$('graphQuestion').value.trim(),top_k:Number($('topK').value),mode:$('searchMode').value,rerank:$('rerank').checked,min_score:Number($('minScore').value),metadata_filter:name?{document_name:name}:null};
+    const result=await callApi({method:'POST',path:'/rag/langgraph-query',body,out:'graphOut',explanation:'LangGraph path: classify request → conditionally run calculator, retrieve → compose, or clarify. The response exposes executed nodes, citations, and retrieved evidence.'});
+    if(result.ok) renderLangGraphResult(result.data);
+  };
+  $('historyBtn').onclick = () => callApi({method:'GET',path:'/history?limit=50',out:'historyOut',explanation:'Backend: list recent RAG questions, answers, request IDs, and source IDs.'});
+  let activeModels = {};
+  fetch('/health').then(r=>r.json()).then(async data=>{
+    activeModels=data;
+    $('health').textContent=`Backend connected · ${data.environment}`;$('health').className='status ok';
+    const chatIsLive=['openai','huggingface','hf_local','ollama'].includes(data.llm_provider);
+    const embedIsLive=['openai','huggingface','hf_local','ollama'].includes(data.embedding_provider);
+    const chatLabel=data.llm_provider==='hf_local'?'Hugging Face local':data.llm_provider==='ollama'?'Ollama local':data.llm_provider==='huggingface'?'Hugging Face Inference Providers':data.llm_provider==='openai'?'OpenAI':'mock/local';
+    const reindexNote=data.reindex_required ? ` Existing documents use ${data.indexed_embedding_models.join(', ')}; re-index each in step 2 before querying.` : ' Indexed documents match the active embedding model.';
+    const embedLocation=['ollama','hf_local'].includes(data.embedding_provider)?'local model calls; no hosted inference':embedIsLive?'hosted model calls':'offline feature-hash vectors';
+    let ollamaNote='';
+    if(data.llm_provider==='ollama'||data.embedding_provider==='ollama'){
+      const local=await fetch('/ollama/status').then(r=>r.json());
+      if(local.ready){ollamaNote=' Ollama is ready on this computer.';}
+      else{ollamaNote=` Ollama setup needed: ${local.next_steps.join(' · ')}`;$('health').textContent+=' · Local models not ready';$('health').className='status bad';}
+    }
+    $('modelSummary').textContent=`Chat: ${chatIsLive ? `${chatLabel} · ${data.llm_model} (called when retrieved evidence passes the score threshold)` : 'mock/local; no LLM call'} · Embeddings: ${data.embedding_model}, ${data.embedding_dimensions} dimensions (${embedLocation}).${reindexNote}${ollamaNote}`;
+  }).catch(()=>{$('health').textContent='Backend not reachable. Start Uvicorn, then refresh this page.';$('health').className='status bad';$('modelSummary').textContent='Provider status unavailable until the backend responds.';});
+</script>
+</body>
+</html>
+
+
+
+

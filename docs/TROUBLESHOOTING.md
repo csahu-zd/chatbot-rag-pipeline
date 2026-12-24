@@ -1,0 +1,21 @@
+# Troubleshooting
+
+- Python is not found: install Python 3.11 or 3.12 and reopen PowerShell. From the repository, call .venv\Scripts\python.exe directly if activation is blocked.
+- Editable install fails: from the repository root run .venv\Scripts\python.exe -m pip install -e ".[dev]". PyMilvus is a base project dependency.
+- `POST /rag/langchain-query` returns 503 asking to install LangChain: install the extra into the same interpreter that runs Uvicorn with `.venv\Scripts\python.exe -m pip install -e ".[langchain]"`, stop the old server, then restart it with `.venv\Scripts\python.exe -m uvicorn app.main:app --reload`. A package installed into another Python environment is not visible to the server.
+- Milvus unavailable / HTTP 503: start Docker Desktop and the Milvus Compose service from [MILVUS_GUIDE.md](MILVUS_GUIDE.md), verify `MILVUS_URI` and `MILVUS_TOKEN`, then check `GET /vectors/status`.
+- HTTP 409 embedding_model_mismatch: indexed documents use a different embedding model. Re-index every document with the active provider before searching.
+- vector_db_unavailable reports missing vectors: Milvus collections do not contain vectors for all SQLite chunks. Confirm Milvus is healthy and re-index the affected documents.
+- Retrieval returns no useful chunks: inspect POST /retrieval/search, try keyword mode for exact terms, inspect chunk boundaries, and confirm the embedding model/dimensions match.
+- Unsupported upload: use TXT/Markdown or install the documents extra for PDF and DOCX.
+- Upload remains pending: watch the Upload and index progress panel. It reports receive, extract, chunk, embed (including batch counts), and index stages. Use the displayed upload ID with `GET /documents/upload/{upload_id}/status`; its JSON includes elapsed time, stage timings, model/dimensions, chunk counts, and an error message when a stage fails. Progress is kept in this process's memory and expires when the server restarts.
+- A long embedding stage on CPU can be normal for a large PDF: extraction creates many chunks and the active embedding model computes a vector for each chunk. The panel shows `chunks_embedded` and `chunks_total` so you can tell whether work is advancing.
+- Upload errors include a `stage` and `upload_id` in the response. Check the corresponding status endpoint and message to distinguish extraction, embedding-provider, and Milvus failures. Uploads are limited to 10 MiB, and scanned PDFs with no selectable text require OCR before upload.
+- Upload logs use the `document_upload_*` event names and include the upload ID, stage, and progress. PDF extraction reports page counts; embedding reports completed batches. Search the server terminal output for the upload ID to follow one file, and use the UI progress panel for current status. A PDF page update is shown in the UI for every processed page and logged periodically to keep terminal output readable.
+- PDF has no text: it may be scanned; this parser does not perform OCR.
+- Local Hugging Face chat/embedding fails: confirm LLM_PROVIDER=hf_local and EMBEDDING_PROVIDER=hf_local, install the local-hf extra and PyTorch CPU build, and allow internet access for first model download.
+- Ollama connection failed: this applies only when an Ollama provider is configured; start Ollama and pull the configured model.
+- OpenAI fails: install the openai extra, set LLM_PROVIDER=openai, add OPENAI_API_KEY to an untracked .env, and check connectivity/quota. Calls may incur cost.
+- Hosted Hugging Face fails: configure the matching provider, token, and model; availability and charges depend on the provider.
+- SQLite is corrupt during local experiments: stop the server and make a backup before restoring data. Back up SQLite and the Milvus persistent volume.
+- Run checks with .venv\Scripts\python.exe -m pytest -q and .venv\Scripts\ruff.exe check app tests examples.

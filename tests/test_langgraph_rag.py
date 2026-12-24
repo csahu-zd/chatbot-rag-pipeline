@@ -1,0 +1,73 @@
+import pytest
+
+pytest.importorskip("langgraph.graph")
+
+from fastapi.testclient import TestClient
+
+from app.generation.langgraph_rag import build_question_graph
+from app.main import app
+
+
+class CitationProvider:
+    model = "test-chat"
+
+    def answer(self, prompt: str) -> str:
+        return "RAG uses retrieved evidence to ground answers [chunk-1]."
+
+
+def test_langgraph_routes_arithmetic_and_clarification() -> None:
+    graph = build_question_graph(lambda _question: [], provider=None)
+
+    calculation = graph.invoke({"question": "12 / 3"})
+    clarification = graph.invoke({"question": "help"})
+
+    assert calculation["answer"] == "4.0"
+    assert [step["node"] for step in calculation["steps"]] == ["classify", "calculator"]
+    assert "Please ask a question" in clarification["answer"]
+    assert [step["node"] for step in clarification["steps"]] == ["classify", "clarify"]
+
+
+def test_langgraph_retrieval_returns_sources_and_citation_ids() -> None:
+    hit = {
+        "chunk_id": "chunk-1",
+        "document_id": "doc-1",
+        "text": "RAG uses retrieved evidence to ground answers.",
+        "score": 0.9,
+    }
+    graph = build_question_graph(lambda _question: [hit], CitationProvider())
+
+    result = graph.invoke({"question": "How does RAG ground answers?"})
+
+    assert result["sources"] == [hit]
+    assert result["structured"]["citation_ids"] == ["chunk-1"]
+    assert [step["node"] for step in result["steps"]] == ["classify", "retrieve", "compose"]
+
+
+def test_langgraph_api_returns_answer_trace_and_evidence() -> None:
+    client = TestClient(app)
+    upload = client.post(
+        "/documents/upload",
+        files={"file": ("langgraph-notes.md", b"RAG uses retrieved evidence to ground answers.", "text/markdown")},
+    )
+    assert upload.status_code == 200
+
+    response = client.post(
+        "/rag/langgraph-query",
+        json={"question": "How does RAG ground answers?", "mode": "keyword"},
+    )
+
+    assert response.status_code == 200
+    result = response.json()
+    assert result["sources"]
+    assert result["structured"]["citation_ids"]
+    assert result["structured"]["citation_ids"][0] == result["sources"][0]["chunk_id"]
+    assert [step["node"] for step in result["steps"]] == ["classify", "retrieve", "compose"]
+
+
+def test_learning_ui_exposes_langgraph_question_panel() -> None:
+    response = TestClient(app).get("/")
+
+    assert response.status_code == 200
+    assert "POST /rag/langgraph-query" in response.text
+    assert 'id="graphQuestion"' in response.text
+    assert "renderLangGraphResult" in response.text
