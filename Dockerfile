@@ -2,7 +2,9 @@ FROM python:3.11-slim
 WORKDIR /lab
 COPY pyproject.toml README.md ./
 COPY app ./app
-RUN pip install --no-cache-dir .
+RUN pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu \
+    "torch>=2.6,<2.9" \
+    && pip install --no-cache-dir ".[documents,local-hf,langgraph,langchain]"
 ENV DATABASE_PATH=/data/lab.sqlite3 DEBUG=false
 VOLUME ["/data"]
 EXPOSE 8000

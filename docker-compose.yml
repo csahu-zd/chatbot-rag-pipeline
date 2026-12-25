@@ -10,5 +10,10 @@ services:
       ENVIRONMENT: ${ENVIRONMENT:-development}
       DEBUG: ${DEBUG:-false}
       VECTOR_DB_BACKEND: ${VECTOR_DB_BACKEND:-milvus}
+      HF_HOME: /model-cache
     volumes:
       - "${SQLITE_DATA_DIR:-./data/development}:/data"
+      - huggingface-cache:/model-cache
+
+volumes:
+  huggingface-cache:
