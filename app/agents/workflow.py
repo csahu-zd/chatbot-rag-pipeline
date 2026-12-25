@@ -96,6 +96,13 @@ async def run_agent_via_mcp(
     elif normalized.startswith("document:"):
         tool_name = "get_document_details"
         arguments = {"document_id": question.split(":", 1)[1].strip()}
+    elif normalized.startswith(("web search:", "search the web:")):
+        query = question.split(":", 1)[1].strip()
+        if not query:
+            state.answer = "Add a search query after `web search:`."
+            return state
+        tool_name = "web_search"
+        arguments = {"query": query, "max_results": top_k}
     elif any(char.isdigit() for char in question) and any(op in question for op in "+-*/"):
         tool_name = "calculator"
         arguments = {"expression": question}
@@ -108,6 +115,16 @@ async def run_agent_via_mcp(
             result = await client.call_tool(tool_name, arguments)
         state.steps.append({"tool": tool_name, "protocol": "MCP"})
         if result.is_error:
+            if tool_name == "web_search":
+                detail = "\n".join(
+                    block.text
+                    for block in result.content
+                    if getattr(block, "type", "") == "text"
+                )
+                state.answer = f"Web search unavailable: {detail[:300]}" if detail else (
+                    "Web search unavailable. Check BRAVE_SEARCH_API_KEY and try again."
+                )
+                return state
             state.answer = "The requested MCP tool failed safely. Check its input and try again."
             return state
         output = "\n".join(

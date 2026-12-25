@@ -31,6 +31,33 @@ def test_agent_calls_calculator_and_document_stats_through_mcp() -> None:
     assert stats.steps == [{"tool": "get_document_stats", "protocol": "MCP"}]
 
 
+def test_agent_can_call_brave_web_search_through_mcp(monkeypatch) -> None:
+    import app.agents.mcp_tools as mcp_tools
+
+    monkeypatch.setattr(
+        mcp_tools,
+        "brave_search",
+        lambda query, max_results: [
+            {"title": query, "url": "https://example.test", "snippet": "Search result"}
+        ],
+    )
+    mcp_server = build_agent_mcp_server(lambda _question, _top_k: [], lambda _doc_id: None)
+
+    state = asyncio.run(run_agent_via_mcp("web search: MCP tools", mcp_server))
+
+    assert state.steps == [{"tool": "web_search", "protocol": "MCP"}]
+    assert "https://example.test" in state.answer
+
+
+def test_agent_reports_missing_brave_configuration(monkeypatch) -> None:
+    monkeypatch.delenv("BRAVE_SEARCH_API_KEY", raising=False)
+    mcp_server = build_agent_mcp_server(lambda _question, _top_k: [], lambda _doc_id: None)
+
+    state = asyncio.run(run_agent_via_mcp("web search: MCP tools", mcp_server))
+
+    assert "BRAVE_SEARCH_API_KEY" in state.answer
+
+
 def test_streamable_http_mcp_endpoint_lists_agent_tools() -> None:
     async def verify_mcp_and_agent() -> tuple[list[str], str, dict, dict, dict, dict]:
         async with app.router.lifespan_context(app):
@@ -94,6 +121,7 @@ def test_streamable_http_mcp_endpoint_lists_agent_tools() -> None:
     assert "calculator" in names
     assert "get_document_stats" in names
     assert "search_documents" in names
+    assert "web_search" in names
     assert calculation == "9.0"
     assert status["upload_status"] == 202
     assert status["stats_status"] == 200

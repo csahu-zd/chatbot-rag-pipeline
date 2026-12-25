@@ -153,13 +153,13 @@ HF_EMBEDDING_DIMENSIONS=768</pre>
 
     <article class="card wide" id="langgraph">
       <h2><span class="step">5</span>Ask with LangGraph</h2>
-      <p class="muted">The graph classifies your request, then conditionally routes it to a calculator, document retrieval and answer composition, or a clarification response. Document answers include source chunks and citation IDs.</p>
+      <p class="muted">The graph classifies your request. For document questions, it retrieves local evidence and grades it; weak evidence triggers the Brave web_search MCP tool before answer composition. Web answers show source links.</p>
       <div class="chain" aria-label="LangGraph workflow">
-        <span class="chip">classify</span><span class="arrow">→</span><span class="chip">calculator</span><span class="arrow">or</span><span class="chip">retrieve → compose</span><span class="arrow">or</span><span class="chip">clarify</span><span class="arrow">→</span><span class="chip">END</span>
+        <span class="chip">classify</span><span class="arrow">→</span><span class="chip">calculator</span><span class="arrow">or</span><span class="chip">retrieve → grade</span><span class="arrow">→</span><span class="chip">compose / MCP web_search → compose</span><span class="arrow">or</span><span class="chip">clarify</span><span class="arrow">→</span><span class="chip">END</span>
       </div>
       <label for="graphQuestion">Question or arithmetic expression</label><textarea id="graphQuestion">What does the document say about keyword search?</textarea>
       <button id="graphBtn">POST /rag/langgraph-query</button>
-      <p class="hint">Try a question answered by an uploaded document, <code>12 / 3</code>, or <code>help</code>. Compare the node trace with the answer and evidence.</p>
+      <p class="hint">Try a local-document question, an unrelated question to trigger web fallback, <code>12 / 3</code>, or <code>help</code>. Web fallback needs <code>BRAVE_SEARCH_API_KEY</code>.</p>
       <div id="graphOut" class="result-box" hidden></div>
     </article>
 
@@ -175,7 +175,7 @@ HF_EMBEDDING_DIMENSIONS=768</pre>
 
     <article class="card" id="agent">
       <h2><span class="step">7</span>Try the bounded agent</h2>
-      <p class="muted">The agent calls tools through MCP: safe arithmetic, document search, document details, and document statistics. Try <code>2 + 2</code>, a document question, or <code>document stats: &lt;document_id&gt;</code>. Tool steps report the MCP tool used. No shell or arbitrary code is available. External MCP clients can connect to <code>http://127.0.0.1:8000/mcp</code>.</p>
+      <p class="muted">The agent calls tools through MCP: safe arithmetic, document search/details/statistics, and Brave web search. Try <code>2 + 2</code>, a document question, <code>document stats: &lt;document_id&gt;</code>, or <code>web search: your topic</code>. External MCP clients can connect to <code>http://127.0.0.1:8000/mcp</code>.</p>
       <label for="agentQuestion">Request</label><textarea id="agentQuestion">12 / 3</textarea>
       <button id="agentBtn">POST /agents/run</button>
       <div id="agentOut" class="result-box" hidden></div>
@@ -259,6 +259,9 @@ HF_EMBEDDING_DIMENSIONS=768</pre>
       const id = document.createElement('strong'); id.textContent = `[${source.chunk_id}] `; row.append(id);
       const documentName = document.createElement('span'); documentName.className = 'muted';
       documentName.textContent = source.document_name || source.filename || source.document_id || 'Indexed document'; row.append(documentName);
+      if(source.source_url) {
+        const link=document.createElement('a'); link.href=source.source_url; link.target='_blank'; link.rel='noopener noreferrer'; link.textContent=' Open source'; row.append(link);
+      }
       const text = document.createElement('p'); text.textContent = source.text || ''; row.append(text);
       sources.append(row);
     });
@@ -310,7 +313,7 @@ HF_EMBEDDING_DIMENSIONS=768</pre>
   $('graphBtn').onclick = async () => {
     const name=$('filterName').value.trim();
     const body={question:$('graphQuestion').value.trim(),top_k:Number($('topK').value),mode:$('searchMode').value,rerank:$('rerank').checked,min_score:Number($('minScore').value),metadata_filter:name?{document_name:name}:null};
-    const result=await callApi({method:'POST',path:'/rag/langgraph-query',body,out:'graphOut',explanation:'LangGraph path: classify request → conditionally run calculator, retrieve → compose, or clarify. The response exposes executed nodes, citations, and retrieved evidence.'});
+    const result=await callApi({method:'POST',path:'/rag/langgraph-query',body,out:'graphOut',explanation:'LangGraph path: classify → retrieve → grade local evidence; when weak, call the Brave web_search MCP tool → compose an answer with source links. Calculator and clarification are separate branches.'});
     if(result.ok) renderLangGraphResult(result.data);
   };
   $('historyBtn').onclick = () => callApi({method:'GET',path:'/history?limit=50',out:'historyOut',explanation:'Backend: list recent RAG questions, answers, request IDs, and source IDs.'});

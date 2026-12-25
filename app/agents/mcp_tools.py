@@ -5,15 +5,21 @@ from __future__ import annotations
 import json
 
 from mcp.server.mcpserver import MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
 
 from app.agents.workflow import safe_calculate
+from app.providers.brave_search import brave_search
+from app.providers.base import ProviderError
 
 
 def build_agent_mcp_server(search_tool, detail_tool) -> MCPServer:
     """Build the server with app-scoped read-only document callbacks."""
     server = MCPServer(
         "GenAI Learning Lab Agent Tools",
-        instructions="Safe local tools for arithmetic and searching uploaded learning documents.",
+        instructions=(
+            "Bounded tools for arithmetic and uploaded-document search. The web_search tool "
+            "sends its query to the external Brave Search API."
+        ),
     )
 
     @server.tool(description="Calculate a basic arithmetic expression safely.")
@@ -66,5 +72,15 @@ def build_agent_mcp_server(search_tool, detail_tool) -> MCPServer:
             },
             ensure_ascii=False,
         )
+
+    @server.tool(
+        description="Search the public web with Brave and return titles, snippets, and source URLs."
+    )
+    def web_search(query: str, max_results: int = 5) -> str:
+        try:
+            results = brave_search(query, max_results)
+        except ProviderError as exc:
+            raise ToolError(str(exc)) from exc
+        return json.dumps(results, ensure_ascii=False)
 
     return server

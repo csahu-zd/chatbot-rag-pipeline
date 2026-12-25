@@ -1,3 +1,5 @@
+import asyncio
+
 import pytest
 
 pytest.importorskip("langgraph.graph")
@@ -5,6 +7,7 @@ pytest.importorskip("langgraph.graph")
 from fastapi.testclient import TestClient
 
 from app.generation.langgraph_rag import build_question_graph
+from app.agents.mcp_tools import build_agent_mcp_server
 from app.main import app
 
 
@@ -40,7 +43,51 @@ def test_langgraph_retrieval_returns_sources_and_citation_ids() -> None:
 
     assert result["sources"] == [hit]
     assert result["structured"]["citation_ids"] == ["chunk-1"]
-    assert [step["node"] for step in result["steps"]] == ["classify", "retrieve", "compose"]
+    assert [step["node"] for step in result["steps"]] == [
+        "classify",
+        "retrieve",
+        "grade_evidence",
+        "compose",
+    ]
+
+
+def test_langgraph_falls_back_to_brave_search_through_mcp(monkeypatch) -> None:
+    import app.agents.mcp_tools as mcp_tools
+
+    monkeypatch.setattr(
+        mcp_tools,
+        "brave_search",
+        lambda query, max_results: [
+            {
+                "title": "RAG overview",
+                "url": "https://example.test/rag",
+                "snippet": f"Search result for {query}.",
+            }
+        ],
+    )
+    mcp_server = build_agent_mcp_server(lambda _question, _top_k: [], lambda _doc_id: None)
+
+    class WebCitationProvider:
+        model = "test-chat"
+
+        def answer(self, prompt: str) -> str:
+            assert "[web-1]" in prompt
+            return "The web source describes RAG [web-1]."
+
+    graph = build_question_graph(
+        lambda _question: [], WebCitationProvider(), mcp_server=mcp_server
+    )
+    result = asyncio.run(graph.ainvoke({"question": "What is RAG?"}))
+
+    assert [step["node"] for step in result["steps"]] == [
+        "classify",
+        "retrieve",
+        "grade_evidence",
+        "web_search",
+        "compose",
+    ]
+    assert result["structured"]["citation_ids"] == ["web-1"]
+    assert result["sources"][0]["source_url"] == "https://example.test/rag"
 
 
 def test_langgraph_api_returns_answer_trace_and_evidence() -> None:
@@ -65,7 +112,12 @@ def test_langgraph_api_returns_answer_trace_and_evidence() -> None:
     assert result["sources"]
     assert result["structured"]["citation_ids"]
     assert result["structured"]["citation_ids"][0] == result["sources"][0]["chunk_id"]
-    assert [step["node"] for step in result["steps"]] == ["classify", "retrieve", "compose"]
+    assert [step["node"] for step in result["steps"]] == [
+        "classify",
+        "retrieve",
+        "grade_evidence",
+        "compose",
+    ]
 
 
 def test_learning_ui_exposes_langgraph_question_panel() -> None:

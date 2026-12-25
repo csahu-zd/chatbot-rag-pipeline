@@ -14,6 +14,7 @@ from fastapi.staticfiles import StaticFiles
 from pathlib import Path
 from threading import Lock
 from starlette.concurrency import run_in_threadpool
+import asyncio
 
 from app.core.config import get_settings
 from app.db.store import SQLiteStore
@@ -768,8 +769,11 @@ def langgraph_query(request: QueryRequest) -> dict:
         from app.generation.langgraph_rag import build_question_graph
 
         provider = create_chat_provider(settings)
-        result = build_question_graph(search, provider, request.min_score).invoke(
-            {"question": request.question}
+        graph = build_question_graph(
+            search, provider, request.min_score, agent_mcp_server
+        )
+        result = asyncio.run(
+            graph.ainvoke({"question": request.question})
         )
     except ProviderError as exc:
         raise HTTPException(502, str(exc)) from exc
@@ -807,6 +811,9 @@ def langgraph_query(request: QueryRequest) -> dict:
             "llm_model": provider.model if provider else "deterministic-local-sentence-selector",
             "embedding_model": embeddings.model_id,
             "answer_mode": "langgraph",
+            "web_search_used": any(
+                step["node"] == "web_search" for step in result["steps"]
+            ),
         },
     }
 

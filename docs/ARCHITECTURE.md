@@ -12,12 +12,9 @@ This bounds the chunk/vector working set, but the current loader still holds the
 
 ## Question path
 
-1. The API embeds the question with the same model used at indexing time.
-2. Milvus returns semantic top-k vector IDs/scores.
-3. SQLite resolves those IDs to chunk text and metadata.
-4. Hybrid retrieval unions Milvus results with SQLite's strongest keyword matches.
-5. RAG builds a bounded evidence prompt and calls the configured chat provider.
-6. The API returns the answer, sources, and debug timings; history is written to SQLite.
+`POST /rag/langgraph-query` classifies the request, then routes arithmetic and clarification directly. Document questions embed the query and search local Milvus/SQLite evidence first. A `grade_evidence` node checks whether any local result meets `min_score`; if not, the graph calls the MCP `web_search` tool backed by Brave Search. The compose node answers from the selected evidence and returns source IDs/URLs and the executed node trace.
+
+`POST /agents/run` is a separate bounded MCP client. It can explicitly invoke Brave using `web search: <query>`. Both paths use the same `web_search` MCP tool; the graph controls automatic local-first fallback, while the agent parses an explicit user request.
 
 ## Storage responsibilities
 

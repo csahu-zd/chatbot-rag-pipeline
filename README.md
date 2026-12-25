@@ -23,6 +23,8 @@ python -m uvicorn app.main:app --reload
 
 The local Hugging Face setup uses `Qwen/Qwen3-1.7B` for chat and `sentence-transformers/all-MiniLM-L6-v2` for embeddings. Model files download on first use (about 4 GB for chat and about 90 MB for embeddings), then are cached. CPU-only; no HF token, hosted inference, Ollama, or payment is needed. Qwen runs in float32 for CPU compatibility, so expect slower generation on an i5 and allow several GB of RAM. Re-index existing documents after switching embeddings. Milvus must be running before vector upload/search; follow [the Milvus setup guide](docs/MILVUS_GUIDE.md).
 
+Optional web fallback uses the Brave Search API. Create a Brave Search API key and set `BRAVE_SEARCH_API_KEY` in `.env`; LangGraph will try local retrieval first and call the MCP `web_search` tool when local evidence is below the request's minimum score. `/agents/run` can call the same tool explicitly with `web search: your query`. These requests send the question to Brave.
+
 Open `http://127.0.0.1:8000/docs` for Swagger UI and `/health` for liveness. Run tests with `python -m pytest -q`.
 
 Milvus is the vector database. Start Docker Desktop, follow [the Milvus setup and migration guide](docs/MILVUS_GUIDE.md), and re-index existing documents after switching from FAISS.
@@ -61,7 +63,7 @@ The lightweight learning frontend is at `http://127.0.0.1:8000/`. It guides you 
 5. Use the LangChain and LangGraph question sections in the frontend to compare the same indexed evidence. LangGraph also shows its classifier, conditional route, node trace, and citations. Install both optional integrations with `python -m pip install -e '.[langchain,langgraph]'` before starting the API.
 6. Run `/agents/run`, then inspect prompt versions and the standalone examples.
 
-Try `/agents/run` with `2 + 2` for the calculator, a normal question to search documents, or `document stats: <document_id>` for the added statistics tool. The agent calls tools through MCP; the same tools are discoverable by external MCP clients at `http://127.0.0.1:8000/mcp` while the app is running.
+Try `/agents/run` with `2 + 2` for the calculator, a normal question to search documents, `document stats: <document_id>` for document statistics, or `web search: your query` for Brave web search. The agent calls tools through MCP; the same tools are discoverable by external MCP clients at `http://127.0.0.1:8000/mcp` while the app is running.
 
 SQLite is stored at `data/lab.sqlite3`; Milvus stores vectors in collections partitioned by embedding model and dimensions. SQLite stores documents, chunks, metadata, history, evaluation runs, and numeric vector IDs; Milvus stores vectors only. The local default uses Qwen3 1.7B for chat and all-MiniLM-L6-v2 for embeddings through Transformers. It needs no API token, cloud inference, Ollama service, or payment. Chat model files download on first use (about 4 GB); inference runs on CPU and can be slow. Restart after changing models and re-index documents whenever the embedding model changes. Old FAISS files are left untouched for rollback and are no longer read. The API returns HTTP 409 instead of comparing incompatible vector spaces.
 
@@ -78,6 +80,6 @@ Read [the implementation plan](docs/IMPLEMENTATION_PLAN.md), [Milvus storage gui
 
 ## Current validation
 
-On Python 3.11: `python -m pytest -q` reports 30 passed when the optional `langgraph` extra is installed (one upstream Starlette deprecation warning); without it, the LangGraph-specific tests are skipped. `ruff check app tests examples` passes. The local HF API flow was also exercised with the downloaded models and a temporary SQLite database. See the implementation plan for important features that remain incomplete.
+On Python 3.11, `python -m pytest -q` exercises the application, MCP tools, Brave-search adapter, and LangGraph fallback; LangGraph-specific tests are skipped when the optional extra is not installed. Brave API calls are mocked in tests; set `BRAVE_SEARCH_API_KEY` to test live search. `ruff check app tests examples` passes. See the implementation plan for important features that remain incomplete.
 
 
