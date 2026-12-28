@@ -299,7 +299,7 @@ async def upload_document(
         store.find_document_by_metadata_hash, "file_sha256", file_hash
     )
     if existing_id:
-        raise HTTPException(
+        raise HTTPException( 
             400,
             detail={
                 "error": "duplicate_document",
