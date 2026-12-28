@@ -8,8 +8,8 @@ on:
 
   workflow_dispatch:
 
+# No OIDC permission required
 permissions:
-  id-token: write
   contents: read
 
 concurrency:
@@ -26,19 +26,24 @@ jobs:
       - name: Checkout Repository
         uses: actions/checkout@v4
 
-      # 2. Configure AWS using GitHub OIDC
+      # 2. Configure AWS using Access Keys
       - name: Configure AWS Credentials
         uses: aws-actions/configure-aws-credentials@v4
         with:
-          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
-          aws-region: ${{ secrets.AWS_REGION }}
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ap-south-1
 
-      # 3. Login to Amazon ECR
+      # 3. Verify AWS authentication
+      - name: Verify AWS Identity
+        run: aws sts get-caller-identity
+
+      # 4. Login to Amazon ECR
       - name: Login to ECR
         id: login-ecr
         uses: aws-actions/amazon-ecr-login@v2
 
-      # 4. Build Docker image
+      # 5. Build Docker image
       - name: Build Docker Image
         env:
           REGISTRY: ${{ steps.login-ecr.outputs.registry }}
@@ -48,7 +53,7 @@ jobs:
             -t $REGISTRY/$REPOSITORY:${{ github.sha }} \
             -t $REGISTRY/$REPOSITORY:latest .
 
-      # 5. Push Docker image to ECR
+      # 6. Push Docker image to ECR
       - name: Push Image to ECR
         env:
           REGISTRY: ${{ steps.login-ecr.outputs.registry }}
@@ -57,16 +62,18 @@ jobs:
           docker push $REGISTRY/$REPOSITORY:${{ github.sha }}
           docker push $REGISTRY/$REPOSITORY:latest
 
-      # 6. Deploy on EC2 using SSH
+      # 7. Deploy on EC2 using SSH
       - name: Deploy to Production EC2
         env:
           EC2_HOST: ${{ secrets.EC2_HOST }}
           EC2_USER: ${{ secrets.EC2_USER }}
           EC2_SSH_KEY: ${{ secrets.EC2_SSH_KEY }}
-          AWS_REGION: ${{ secrets.AWS_REGION }}
-          AWS_ACCOUNT_ID: ${{ secrets.AWS_ACCOUNT_ID }}
+          AWS_REGION: ap-south-1
+          AWS_ACCOUNT_ID: "550513526501"
           ECR_REPOSITORY: ${{ secrets.ECR_REPOSITORY }}
         run: |
+          set -euo pipefail
+
           mkdir -p ~/.ssh
           chmod 700 ~/.ssh
 
@@ -77,23 +84,44 @@ jobs:
             -i ~/.ssh/deploy_key \
             "$EC2_USER@$EC2_HOST" << EOF
 
-            set -e
+            set -euo pipefail
 
             cd /home/ubuntu/chatbot-rag-pipeline
 
+            echo "Logging in to Amazon ECR..."
+
             aws ecr get-login-password \
               --region "$AWS_REGION" | \
-              docker login \
+              sudo docker login \
               --username AWS \
               --password-stdin \
               "$AWS_ACCOUNT_ID.dkr.ecr.$AWS_REGION.amazonaws.com"
 
-            docker compose pull
+            echo "Pulling latest production image..."
 
-            docker compose up -d --remove-orphans
+            sudo docker compose pull
 
-            docker compose ps
+            echo "Restarting production application..."
 
-            docker image prune -f
+            sudo docker compose up -d --remove-orphans
+
+            echo "Checking running containers..."
+
+            sudo docker compose ps
+
+            echo "Cleaning unused Docker images..."
+
+            sudo docker image prune -f
+
+            echo "Production deployment completed successfully!"
 
           EOF
+
+      # 8. Deployment completion
+      - name: Deployment Summary
+        if: success()
+        run: |
+          echo "Production deployment successful!"
+          echo "Branch: prod"
+          echo "Commit: ${{ github.sha }}"
+          echo "ECR Repository: rag-poc"
