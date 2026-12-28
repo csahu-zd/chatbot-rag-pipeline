@@ -15,7 +15,7 @@ from app.ingestion.chunking import (
     iter_paragraph_chunks,
     paragraph_chunks,
 )
-from app.ingestion.loader import extract_text
+from app.ingestion.loader import clean_pdf_text, extract_text, validate_extracted_text
 from app.generation.prompts import compare_variants
 from app.retrieval.rerank import TokenOverlapReranker
 from app.providers.huggingface_chat import HuggingFaceChatProvider
@@ -47,6 +47,14 @@ def test_fixed_chunk_iterator_normalizes_whitespace_across_blocks() -> None:
 
 def test_text_extraction_normalizes_markdown() -> None:
     assert extract_text("lesson.md", b"A\t  title\r\n") == "A title"
+
+
+def test_pdf_text_is_cleaned_and_validated_before_chunking() -> None:
+    cleaned = clean_pdf_text("Retrieval-\naugmented  generation\n\nSecond paragraph")
+    assert cleaned == "Retrievalaugmented generation\n\nSecond paragraph"
+    validate_extracted_text(cleaned)
+    with pytest.raises(ValueError, match="too short"):
+        validate_extracted_text("short")
 
 
 def test_hash_embeddings_are_normalized_and_compatible() -> None:

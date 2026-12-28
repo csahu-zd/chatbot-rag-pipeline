@@ -8,6 +8,7 @@ from time import perf_counter
 from uuid import uuid4
 import logging
 import hmac
+import hashlib
 import os
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
@@ -26,7 +27,7 @@ from app.ingestion.chunking import (
     iter_paragraph_chunks,
     paragraph_chunks,
 )
-from app.ingestion.loader import extract_text
+from app.ingestion.loader import extract_text, validate_extracted_text
 from app.generation.rag import answer_question
 from app.evaluation.metrics import precision_at_k, recall_at_k, reciprocal_rank, ndcg_at_k
 from app.agents.mcp_tools import build_agent_mcp_server
@@ -293,6 +294,49 @@ async def upload_document(
         )
     filename = file.filename or "upload"
     content_type = file.content_type
+    file_hash = hashlib.sha256(content).hexdigest()
+    existing_id = await run_in_threadpool(
+        store.find_document_by_metadata_hash, "file_sha256", file_hash
+    )
+    if existing_id:
+        raise HTTPException( 
+            400,
+            detail={
+                "error": "duplicate_document",
+                "message": "This PDF has already been uploaded, chunked, and embedded",
+                "document_id": existing_id,
+            },
+        )
+
+    preprocessed_text: str | None = None
+    if Path(filename).suffix.lower() == ".pdf":
+        try:
+            preprocessed_text = await run_in_threadpool(extract_text, filename, content)
+            validate_extracted_text(preprocessed_text)
+        except ValueError as exc:
+            raise HTTPException(
+                400,
+                detail={
+                    "error": "text_extraction_failed",
+                    "stage": "validation",
+                    "message": str(exc),
+                    "upload_id": upload_id,
+                },
+            ) from exc
+        text_hash = hashlib.sha256(preprocessed_text.encode("utf-8")).hexdigest()
+        existing_id = await run_in_threadpool(
+            store.find_document_by_metadata_hash, "sha256", text_hash
+        )
+        if existing_id:
+            raise HTTPException(
+                400,
+                detail={
+                    "error": "duplicate_document_text",
+                    "message": "Document text already exists and will not be chunked or embedded again",
+                    "document_id": existing_id,
+                },
+            )
+
     _set_upload_progress(
         upload_id,
         "queued",
@@ -315,6 +359,7 @@ async def upload_document(
         chunk_size,
         overlap,
         chunking,
+        preprocessed_text,
     )
     return {"upload_id": upload_id, "status": "queued"}
 
@@ -327,11 +372,38 @@ async def _process_document_upload(
     chunk_size: int,
     overlap: int,
     chunking: str,
+    preprocessed_text: str | None = None,
 ) -> dict:
     """Run an upload job and publish its progress and result."""
     started = perf_counter()
     stage = "extracting"
     try:
+        file_hash = hashlib.sha256(content).hexdigest()
+        existing_id = await run_in_threadpool(
+            store.find_document_by_metadata_hash, "file_sha256", file_hash
+        )
+        if existing_id:
+            chunks = await run_in_threadpool(store.get_document_chunk_count, existing_id)
+            _set_upload_progress(
+                upload_id,
+                "complete",
+                100,
+                status="complete",
+                details={
+                    "document_id": existing_id,
+                    "duplicate": True,
+                    "chunks": chunks,
+                    "message": "Duplicate PDF skipped; it has already been chunked and embedded",
+                },
+            )
+            return {
+                "upload_id": upload_id,
+                "document_id": existing_id,
+                "filename": filename,
+                "chunks": chunks,
+                "duplicate": True,
+            }
+
         _set_upload_progress(
             upload_id, stage, 10, details={"message": "Extracting selectable text from file"}
         )
@@ -342,9 +414,13 @@ async def _process_document_upload(
             _set_upload_progress(upload_id, stage, extraction_progress, details=page_progress)
 
         try:
-            text = await run_in_threadpool(
-                extract_text, filename, content, report_pdf_progress
-            )
+            if preprocessed_text is not None:
+                text = preprocessed_text
+            else:
+                text = await run_in_threadpool(
+                    extract_text, filename, content, report_pdf_progress
+                )
+                validate_extracted_text(text)
         except ValueError as exc:
             raise HTTPException(
                 400,
@@ -355,16 +431,31 @@ async def _process_document_upload(
                     "upload_id": upload_id,
                 },
             ) from exc
-        if not text:
-            raise HTTPException(
-                400,
-                detail={
-                    "error": "no_extractable_text",
-                    "stage": stage,
-                    "message": "Document contains no extractable text. Scanned PDFs need OCR.",
-                    "upload_id": upload_id,
+        text_hash = hashlib.sha256(text.encode("utf-8")).hexdigest()
+        existing_id = await run_in_threadpool(
+            store.find_document_by_metadata_hash, "sha256", text_hash
+        )
+        if existing_id:
+            chunks = await run_in_threadpool(store.get_document_chunk_count, existing_id)
+            _set_upload_progress(
+                upload_id,
+                "complete",
+                100,
+                status="complete",
+                details={
+                    "document_id": existing_id,
+                    "duplicate": True,
+                    "chunks": chunks,
+                    "message": "Duplicate document text skipped; chunking and embedding were not repeated",
                 },
             )
+            return {
+                "upload_id": upload_id,
+                "document_id": existing_id,
+                "filename": filename,
+                "chunks": chunks,
+                "duplicate": True,
+            }
         _set_upload_progress(
             upload_id,
             stage,
@@ -465,6 +556,7 @@ async def _process_document_upload(
 
         metadata = {
             "content_type": content_type,
+            "file_sha256": file_hash,
             "chunk_size": chunk_size,
             "chunk_overlap": overlap,
             "chunking": chunking,

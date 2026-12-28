@@ -311,6 +311,14 @@ class SQLiteStore:
             ).fetchone()
         return int(row["chunk_count"])
 
+    def find_document_by_metadata_hash(self, key: str, digest: str) -> str | None:
+        with self._connect() as db:
+            row = db.execute(
+                "SELECT id FROM documents WHERE json_extract(metadata, '$.' || ?) = ? LIMIT 1",
+                (key, digest),
+            ).fetchone()
+        return str(row["id"]) if row else None
+
     def reindex_document(
         self,
         document_id: str,
