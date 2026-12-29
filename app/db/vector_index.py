@@ -160,7 +160,23 @@ class MilvusVectorIndex:
                 output_fields=["vector_id"],
             )
             hits = result[0] if result else []
-            return {int(hit["id"]): float(hit["distance"]) for hit in hits}
+            scores = {}
+            for hit in hits:
+                entity = hit.get("entity")
+                vector_id = hit.get("id", hit.get("vector_id"))
+                if vector_id is None and isinstance(entity, dict):
+                    vector_id = entity.get("vector_id")
+                if vector_id is None:
+                    raise VectorIndexError(
+                        "Milvus search returned a result without the vector_id primary key."
+                    )
+                distance = hit.get("distance", hit.get("score"))
+                if distance is None:
+                    raise VectorIndexError("Milvus search returned a result without a score.")
+                scores[int(vector_id)] = float(distance)
+            return scores
+        except VectorIndexError:
+            raise
         except Exception as exc:
             raise VectorIndexError(
                 f"Milvus search failed for collection {collection_name} "
