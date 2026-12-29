@@ -25,7 +25,7 @@ jobs:
       - name: Checkout Repository
         uses: actions/checkout@v4
 
-      # 2. Configure AWS credentials on GitHub runner
+      # 2. Configure AWS credentials on GitHub Actions
       - name: Configure AWS Credentials
         uses: aws-actions/configure-aws-credentials@v4
         with:
@@ -33,7 +33,7 @@ jobs:
           aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
           aws-region: ap-south-1
 
-      # 3. Verify GitHub Actions AWS identity
+      # 3. Verify AWS identity
       - name: Verify GitHub AWS Identity
         run: |
           aws sts get-caller-identity
@@ -91,7 +91,7 @@ jobs:
             "$EC2_USER@$EC2_HOST" \
             "echo 'EC2 SSH connection successful'"
 
-      # 10. Verify AWS credentials on EC2
+      # 10. Verify AWS identity on EC2
       - name: Verify EC2 AWS Identity
         env:
           EC2_HOST: ${{ secrets.EC2_HOST }}
@@ -102,7 +102,7 @@ jobs:
             "aws sts get-caller-identity"
 
       # 11. Login to ECR from EC2
-      # AWS CLI runs as ubuntu; only Docker runs with sudo.
+      # AWS CLI runs as ubuntu; Docker login runs with sudo.
       - name: Login to ECR from EC2
         env:
           EC2_HOST: ${{ secrets.EC2_HOST }}
@@ -112,7 +112,7 @@ jobs:
             "$EC2_USER@$EC2_HOST" \
             "aws ecr get-login-password --region ap-south-1 | sudo docker login --username AWS --password-stdin 550513526501.dkr.ecr.ap-south-1.amazonaws.com"
 
-      # 12. Pull latest image on EC2
+      # 12. Pull latest image from ECR
       - name: Pull Latest Docker Image
         env:
           EC2_HOST: ${{ secrets.EC2_HOST }}
@@ -122,8 +122,18 @@ jobs:
             "$EC2_USER@$EC2_HOST" \
             "cd /home/ubuntu/chatbot-rag-pipeline && sudo docker compose pull"
 
-      # 13. Restart application
-      - name: Deploy Application on EC2
+      # 13. Remove existing production container
+      - name: Remove Existing Production Container
+        env:
+          EC2_HOST: ${{ secrets.EC2_HOST }}
+          EC2_USER: ${{ secrets.EC2_USER }}
+        run: |
+          ssh -i ~/.ssh/deploy_key \
+            "$EC2_USER@$EC2_HOST" \
+            "sudo docker rm -f genai-learning-lab || true"
+
+      # 14. Start new production container
+      - name: Deploy New Production Container
         env:
           EC2_HOST: ${{ secrets.EC2_HOST }}
           EC2_USER: ${{ secrets.EC2_USER }}
@@ -132,7 +142,7 @@ jobs:
             "$EC2_USER@$EC2_HOST" \
             "cd /home/ubuntu/chatbot-rag-pipeline && sudo docker compose up -d --remove-orphans"
 
-      # 14. Verify running containers
+      # 15. Verify production containers
       - name: Verify Production Containers
         env:
           EC2_HOST: ${{ secrets.EC2_HOST }}
@@ -142,7 +152,7 @@ jobs:
             "$EC2_USER@$EC2_HOST" \
             "cd /home/ubuntu/chatbot-rag-pipeline && sudo docker compose ps"
 
-      # 15. Check application health
+      # 16. Check application health
       - name: Check Application Health
         env:
           EC2_HOST: ${{ secrets.EC2_HOST }}
@@ -150,9 +160,9 @@ jobs:
         run: |
           ssh -i ~/.ssh/deploy_key \
             "$EC2_USER@$EC2_HOST" \
-            "curl --fail --silent --show-error http://localhost/health"
+            "curl --fail --silent --show-error --retry 10 --retry-delay 5 --retry-connrefused http://localhost/health"
 
-      # 16. Cleanup unused Docker images
+      # 17. Cleanup unused Docker images
       - name: Cleanup Old Docker Images
         env:
           EC2_HOST: ${{ secrets.EC2_HOST }}
@@ -162,7 +172,7 @@ jobs:
             "$EC2_USER@$EC2_HOST" \
             "sudo docker image prune -f"
 
-      # 17. Deployment summary
+      # 18. Deployment summary
       - name: Deployment Summary
         if: success()
         run: |
@@ -170,4 +180,5 @@ jobs:
           echo "Branch: prod"
           echo "Commit: ${{ github.sha }}"
           echo "ECR Repository: rag-poc"
-          echo "EC2 deployment completed."
+          echo "Container: genai-learning-lab"
+          echo "Application Port: 80"
