@@ -61,6 +61,39 @@ def test_milvus_adapter_upserts_searches_deletes_and_reports_status() -> None:
     assert index.status()["collections"][0]["vectors"] == 1
 
 
+def test_milvus_adapter_reads_named_primary_key_from_entity() -> None:
+    class NamedPrimaryKeyClient(FakeMilvusClient):
+        def search(self, *, collection_name, data, limit, output_fields):
+            results = super().search(
+                collection_name=collection_name,
+                data=data,
+                limit=limit,
+                output_fields=output_fields,
+            )
+            return [
+                [
+                    {
+                        "entity": {"vector_id": hit["id"]},
+                        "distance": hit["distance"],
+                    }
+                    for hit in hits
+                ]
+                for hits in results
+            ]
+
+    client = NamedPrimaryKeyClient()
+    index = MilvusVectorIndex(
+        uri="http://milvus.test:19530",
+        collection_prefix="test_vectors",
+        client=client,
+    )
+    index.add("test-embedding", 2, [10], [[1.0, 0.0]])
+
+    assert index.search("test-embedding", 2, [0.9, 0.1], 1) == {
+        10: pytest.approx(0.9)
+    }
+
+
 def test_store_reports_milvus_missing_vectors(tmp_path) -> None:
     index = InMemoryVectorIndex()
     store = SQLiteStore(str(tmp_path / "missing-vectors.sqlite3"), vector_index=index)

@@ -1,19 +1,51 @@
 services:
   genai-learning-lab:
-    build: .
-    ports:
-      - "${API_PORT:-8000}:8000"
+    image: 550513526501.dkr.ecr.ap-south-1.amazonaws.com/rag-poc:latest
+    container_name: genai-learning-lab
+
+    init: true
+    restart: unless-stopped
+    stop_grace_period: 30s
+
+    security_opt:
+      - no-new-privileges:true
+
+    pids_limit: 256
+
     env_file:
-      - "${APP_ENV_FILE:-.env}"
+      - .env
+
     environment:
       DATABASE_PATH: /data/lab.sqlite3
-      ENVIRONMENT: ${ENVIRONMENT:-development}
-      DEBUG: ${DEBUG:-false}
-      VECTOR_DB_BACKEND: ${VECTOR_DB_BACKEND:-milvus}
+      ENVIRONMENT: production
+      DEBUG: "false"
+      VECTOR_DB_BACKEND: milvus
       HF_HOME: /model-cache
+
+    # Host port 80 -> Container port 8000
+    ports:
+      - "80:8000"
+
     volumes:
-      - "${SQLITE_DATA_DIR:-./data/development}:/data"
+      - "${SQLITE_DATA_DIR:-./data/production}:/data"
       - huggingface-cache:/model-cache
+
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=5)"
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 60s
+
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
 
 volumes:
   huggingface-cache:
