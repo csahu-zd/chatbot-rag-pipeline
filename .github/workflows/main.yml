@@ -5,10 +5,8 @@ on:
   push:
     branches:
       - prod
-
   workflow_dispatch:
 
-# No OIDC permission required
 permissions:
   contents: read
 
@@ -22,11 +20,12 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
+
       # 1. Checkout source code
       - name: Checkout Repository
         uses: actions/checkout@v4
 
-      # 2. Configure AWS using Access Keys
+      # 2. Configure AWS credentials on GitHub runner
       - name: Configure AWS Credentials
         uses: aws-actions/configure-aws-credentials@v4
         with:
@@ -34,12 +33,13 @@ jobs:
           aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
           aws-region: ap-south-1
 
-      # 3. Verify AWS authentication
-      - name: Verify AWS Identity
-        run: aws sts get-caller-identity
+      # 3. Verify GitHub Actions AWS identity
+      - name: Verify GitHub AWS Identity
+        run: |
+          aws sts get-caller-identity
 
-      # 4. Login to Amazon ECR
-      - name: Login to ECR
+      # 4. Login to ECR from GitHub Actions
+      - name: Login to Amazon ECR
         id: login-ecr
         uses: aws-actions/amazon-ecr-login@v2
 
@@ -53,71 +53,116 @@ jobs:
             -t $REGISTRY/$REPOSITORY:${{ github.sha }} \
             -t $REGISTRY/$REPOSITORY:latest .
 
-      # 6. Push Docker image to ECR
-      - name: Push Image to ECR
+      # 6. Push commit-specific image to ECR
+      - name: Push Versioned Image to ECR
         env:
           REGISTRY: ${{ steps.login-ecr.outputs.registry }}
           REPOSITORY: ${{ secrets.ECR_REPOSITORY }}
         run: |
           docker push $REGISTRY/$REPOSITORY:${{ github.sha }}
+
+      # 7. Push latest image to ECR
+      - name: Push Latest Image to ECR
+        env:
+          REGISTRY: ${{ steps.login-ecr.outputs.registry }}
+          REPOSITORY: ${{ secrets.ECR_REPOSITORY }}
+        run: |
           docker push $REGISTRY/$REPOSITORY:latest
 
-      # 7. Deploy on EC2 using SSH
-      - name: Deploy to Production EC2
+      # 8. Configure SSH for EC2
+      - name: Configure EC2 SSH
         env:
-          EC2_HOST: ${{ secrets.EC2_HOST }}
-          EC2_USER: ${{ secrets.EC2_USER }}
           EC2_SSH_KEY: ${{ secrets.EC2_SSH_KEY }}
-          AWS_REGION: ap-south-1
-          AWS_ACCOUNT_ID: "550513526501"
-          ECR_REPOSITORY: ${{ secrets.ECR_REPOSITORY }}
         run: |
-          set -euo pipefail
-
           mkdir -p ~/.ssh
           chmod 700 ~/.ssh
 
           printf '%s\n' "$EC2_SSH_KEY" > ~/.ssh/deploy_key
           chmod 600 ~/.ssh/deploy_key
 
+      # 9. Verify SSH connection
+      - name: Verify EC2 SSH Connection
+        env:
+          EC2_HOST: ${{ secrets.EC2_HOST }}
+          EC2_USER: ${{ secrets.EC2_USER }}
+        run: |
           ssh -o StrictHostKeyChecking=accept-new \
             -i ~/.ssh/deploy_key \
-            "$EC2_USER@$EC2_HOST" << EOF
+            "$EC2_USER@$EC2_HOST" \
+            "echo 'EC2 SSH connection successful'"
 
-            set -euo pipefail
+      # 10. Verify AWS credentials on EC2
+      - name: Verify EC2 AWS Identity
+        env:
+          EC2_HOST: ${{ secrets.EC2_HOST }}
+          EC2_USER: ${{ secrets.EC2_USER }}
+        run: |
+          ssh -i ~/.ssh/deploy_key \
+            "$EC2_USER@$EC2_HOST" \
+            "aws sts get-caller-identity"
 
-            cd /home/ubuntu/chatbot-rag-pipeline
+      # 11. Login to ECR from EC2
+      # AWS CLI runs as ubuntu; only Docker runs with sudo.
+      - name: Login to ECR from EC2
+        env:
+          EC2_HOST: ${{ secrets.EC2_HOST }}
+          EC2_USER: ${{ secrets.EC2_USER }}
+        run: |
+          ssh -i ~/.ssh/deploy_key \
+            "$EC2_USER@$EC2_HOST" \
+            "aws ecr get-login-password --region ap-south-1 | sudo docker login --username AWS --password-stdin 550513526501.dkr.ecr.ap-south-1.amazonaws.com"
 
-            echo "Logging in to Amazon ECR..."
+      # 12. Pull latest image on EC2
+      - name: Pull Latest Docker Image
+        env:
+          EC2_HOST: ${{ secrets.EC2_HOST }}
+          EC2_USER: ${{ secrets.EC2_USER }}
+        run: |
+          ssh -i ~/.ssh/deploy_key \
+            "$EC2_USER@$EC2_HOST" \
+            "cd /home/ubuntu/chatbot-rag-pipeline && sudo docker compose pull"
 
-            aws ecr get-login-password \
-              --region "$AWS_REGION" | \
-              sudo docker login \
-              --username AWS \
-              --password-stdin \
-              "$AWS_ACCOUNT_ID.dkr.ecr.$AWS_REGION.amazonaws.com"
+      # 13. Restart application
+      - name: Deploy Application on EC2
+        env:
+          EC2_HOST: ${{ secrets.EC2_HOST }}
+          EC2_USER: ${{ secrets.EC2_USER }}
+        run: |
+          ssh -i ~/.ssh/deploy_key \
+            "$EC2_USER@$EC2_HOST" \
+            "cd /home/ubuntu/chatbot-rag-pipeline && sudo docker compose up -d --remove-orphans"
 
-            echo "Pulling latest production image..."
+      # 14. Verify running containers
+      - name: Verify Production Containers
+        env:
+          EC2_HOST: ${{ secrets.EC2_HOST }}
+          EC2_USER: ${{ secrets.EC2_USER }}
+        run: |
+          ssh -i ~/.ssh/deploy_key \
+            "$EC2_USER@$EC2_HOST" \
+            "cd /home/ubuntu/chatbot-rag-pipeline && sudo docker compose ps"
 
-            sudo docker compose pull
+      # 15. Check application health
+      - name: Check Application Health
+        env:
+          EC2_HOST: ${{ secrets.EC2_HOST }}
+          EC2_USER: ${{ secrets.EC2_USER }}
+        run: |
+          ssh -i ~/.ssh/deploy_key \
+            "$EC2_USER@$EC2_HOST" \
+            "curl --fail --silent --show-error http://localhost/health"
 
-            echo "Restarting production application..."
+      # 16. Cleanup unused Docker images
+      - name: Cleanup Old Docker Images
+        env:
+          EC2_HOST: ${{ secrets.EC2_HOST }}
+          EC2_USER: ${{ secrets.EC2_USER }}
+        run: |
+          ssh -i ~/.ssh/deploy_key \
+            "$EC2_USER@$EC2_HOST" \
+            "sudo docker image prune -f"
 
-            sudo docker compose up -d --remove-orphans
-
-            echo "Checking running containers..."
-
-            sudo docker compose ps
-
-            echo "Cleaning unused Docker images..."
-
-            sudo docker image prune -f
-
-            echo "Production deployment completed successfully!"
-
-          EOF
-
-      # 8. Deployment completion
+      # 17. Deployment summary
       - name: Deployment Summary
         if: success()
         run: |
@@ -125,3 +170,4 @@ jobs:
           echo "Branch: prod"
           echo "Commit: ${{ github.sha }}"
           echo "ECR Repository: rag-poc"
+          echo "EC2 deployment completed."
