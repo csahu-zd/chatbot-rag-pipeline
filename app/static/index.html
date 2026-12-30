@@ -300,7 +300,7 @@ HF_EMBEDDING_DIMENSIONS=768</pre>
   $('vectorStatusBtn').onclick = () => callApi({method:'GET',path:'/vectors/status',out:'docOut',explanation:'FAISS stores vectors; SQLite stores document text and maps FAISS IDs back to chunks.'});
   $('searchBtn').onclick = () => callApi({method:'POST',path:'/retrieval/search',body:queryOptions(),out:'searchOut',explanation:'Backend: embed query, score indexed chunks, optionally apply metadata filter and lexical reranking.'});
   $('ragBtn').onclick = () => {
-    const mode = ['openai','huggingface','hf_local','ollama'].includes(activeModels.llm_provider) ? `${activeModels.llm_provider} chat (${activeModels.llm_model})` : 'deterministic local sentence selection (no LLM call)';
+    const mode = ['openai','gemini_fallback','huggingface','hf_local','ollama'].includes(activeModels.llm_provider) ? `${activeModels.llm_provider} chat (${activeModels.llm_model})` : 'deterministic local sentence selection (no LLM call)';
     callApi({method:'POST',path:'/rag/query',body:{...queryOptions(),question:$('ragQuestion').value.trim(),min_score:Number($('minScore').value)},out:'ragOut',explanation:`Backend: embed with ${activeModels.embedding_model || 'active embedding provider'} → retrieve context → enforce score/context limits → construct prompt → answer using ${mode} → save history. The response reports the model names and stage timings.`});
   };
   $('langchainBtn').onclick = () => callApi({method:'POST',path:'/rag/langchain-query',body:{...queryOptions(),question:$('ragQuestion').value.trim(),min_score:Number($('minScore').value)},out:'ragOut',explanation:`LangChain path: compose retrieve -> prepare evidence -> prompt -> configured ${activeModels.llm_model || 'chat model'}. Same indexed documents and embedding model as /rag/query.`});  $('evalBtn').onclick = () => {
@@ -321,9 +321,9 @@ HF_EMBEDDING_DIMENSIONS=768</pre>
   fetch('/health').then(r=>r.json()).then(async data=>{
     activeModels=data;
     $('health').textContent=`Backend connected · ${data.environment}`;$('health').className='status ok';
-    const chatIsLive=['openai','huggingface','hf_local','ollama'].includes(data.llm_provider);
+    const chatIsLive=['openai','gemini_fallback','huggingface','hf_local','ollama'].includes(data.llm_provider);
     const embedIsLive=['openai','huggingface','hf_local','ollama'].includes(data.embedding_provider);
-    const chatLabel=data.llm_provider==='hf_local'?'Hugging Face local':data.llm_provider==='ollama'?'Ollama local':data.llm_provider==='huggingface'?'Hugging Face Inference Providers':data.llm_provider==='openai'?'OpenAI':'mock/local';
+    const chatLabel=data.llm_provider==='gemini_fallback'?'Gemini with local Qwen fallback':data.llm_provider==='hf_local'?'Hugging Face local':data.llm_provider==='ollama'?'Ollama local':data.llm_provider==='huggingface'?'Hugging Face Inference Providers':data.llm_provider==='openai'?'OpenAI':'mock/local';
     const reindexNote=data.reindex_required ? ` Existing documents use ${data.indexed_embedding_models.join(', ')}; re-index each in step 2 before querying.` : ' Indexed documents match the active embedding model.';
     const embedLocation=['ollama','hf_local'].includes(data.embedding_provider)?'local model calls; no hosted inference':embedIsLive?'hosted model calls':'offline feature-hash vectors';
     let ollamaNote='';

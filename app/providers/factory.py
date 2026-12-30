@@ -14,6 +14,10 @@ def create_chat_provider(settings: Settings):
         from app.providers.openai_chat import OpenAIChatProvider
         print("OpenAIChatProvider")
         return OpenAIChatProvider()
+    if settings.provider == "gemini_fallback":
+        from app.providers.gemini_chat import GeminiWithLocalFallback
+        print("GeminiWithLocalFallback")
+        return GeminiWithLocalFallback()
     if settings.provider == "huggingface":
         from app.providers.huggingface_chat import HuggingFaceChatProvider
         print("HuggingFaceChatProvider")
@@ -26,4 +30,4 @@ def create_chat_provider(settings: Settings):
         from app.providers.ollama_chat import OllamaChatProvider
         print("OllamaChatProvider")
         return OllamaChatProvider()
-    raise RuntimeError("LLM_PROVIDER must be 'mock', 'openai', 'huggingface', 'hf_local', or 'ollama'")
+    raise RuntimeError("LLM_PROVIDER must be 'mock', 'openai', 'gemini_fallback', 'huggingface', 'hf_local', or 'ollama'")

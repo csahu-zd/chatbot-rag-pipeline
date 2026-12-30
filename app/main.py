@@ -239,6 +239,8 @@ def health() -> dict:
     """A lightweight liveness endpoint; it does not call external services."""
     if settings.provider == "openai":
         llm_model = os.getenv("OPENAI_MODEL", "gpt-4o-mini")
+    elif settings.provider == "gemini_fallback":
+        llm_model = f"{os.getenv('GEMINI_MODEL', 'gemini-3.5-flash-lite')} (fallback: {os.getenv('HF_LOCAL_CHAT_MODEL', 'Qwen/Qwen3-1.7B')})"
     elif settings.provider == "huggingface":
         llm_model = os.getenv("HF_CHAT_MODEL", "openai/gpt-oss-20b:fastest")
     elif settings.provider == "hf_local":
@@ -753,12 +755,15 @@ def query(request: QueryRequest) -> dict:
     except ProviderError as exc:
         raise HTTPException(502, str(exc)) from exc
     embedding_ms = round((perf_counter()-embedding_started)*1000, 2)
+    print(f"Embedding ms: {embedding_ms}")
     retrieval_started = perf_counter()
     hits = store.search(query_vector, request.question, request.top_k, request.mode, request.metadata_filter, embeddings.model_id)
     if request.rerank:
         hits = TokenOverlapReranker().rerank(request.question, hits)
     retrieval_ms = round((perf_counter()-retrieval_started)*1000, 2)
+    print(f"Retrieval ms: {retrieval_ms}")
     generation_started = perf_counter()
+    print(f"Generation ms: {generation_started}")
     try:
         provider = create_chat_provider(settings)
         result = answer_question(request.question, hits, min_score=request.min_score, provider=provider)
